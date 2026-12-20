@@ -94,7 +94,7 @@ test("the daily session follows Doug's time zone", () => {
 });
 
 test("the glasses style rules go to OpenClaw first, and a flattened list is not sent to the phone", async () => {
-  const config = testConfig({ bridge: { speakReplies: false } });
+  const config = testConfig();
   const seen = [];
   const pushed = [];
   const w = fakeWorld({
@@ -127,54 +127,4 @@ test("the Even app's verify calls (GET models, GET the endpoint) pass with the t
   } finally {
     server.close();
   }
-});
-
-test("Siri's /ask returns the whole spoken answer as plain text, logged as siri", async () => {
-  const config = testConfig();
-  const seen = [];
-  const long = Array.from({ length: 120 }, (_, i) => `item${i}`).join(" ");
-  const w = fakeWorld({ gateway: (body) => { seen.push(body); return answer(`**Here:**\n- ${long}`); } });
-  const server = createBridge(config, w.fetchFn);
-  await new Promise((r) => server.listen(0, "127.0.0.1", r));
-  const ask = (body, token = "glasses", type = "application/json") =>
-    fetch(`http://127.0.0.1:${server.address().port}/ask`, { method: "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": type }, body });
-  try {
-    assert.equal((await ask(JSON.stringify({ text: "hi" }), "nope")).status, 401);
-    const r = await ask(JSON.stringify({ text: "what's on my list" }));
-    assert.equal(r.status, 200);
-    assert.match(r.headers.get("content-type"), /text\/plain/);
-    const said = await r.text();
-    assert.equal(said, `Here: ${long}`, "not trimmed to 400, no markdown");
-    assert.match(seen[0].messages[0].content, /Siri/);
-    assert.match(seen[0].user, /^siri-/);
-    assert.equal((await (await ask("add milk to my list", "glasses", "text/plain")).text()).startsWith("Here:"), true);
-    assert.equal(w.callsTo("https://ntfy.test").length, 0);
-    const rows = w.auditRows();
-    assert.ok(rows.every((x) => x.source === "siri"));
-    assert.equal(rows[0].input, "what's on my list");
-  } finally {
-    server.close();
-  }
-});
-
-test("read-aloud: each glasses answer also goes to the phone once, as one line", async () => {
-  const pushed = [];
-  const ntfy = (body, headers) => { pushed.push({ body, title: headers.Title }); return {}; };
-  const short = fakeWorld({ gateway: () => answer("Open:\n1. Clean room\n2. Clean car"), ntfy });
-  let r = await handleRequest({ config: testConfig(), body: glassesBody("list"), headers: {}, fetchFn: short.fetchFn });
-  await r.later;
-  assert.deepEqual(pushed, [{ body: "Open: Clean room; Clean car", title: "EDITH" }]);
-
-  pushed.length = 0;
-  const long = Array.from({ length: 120 }, (_, i) => `item${i}`).join(" ");
-  const big = fakeWorld({ gateway: () => answer(long), ntfy });
-  r = await handleRequest({ config: testConfig(), body: glassesBody("list everything"), headers: {}, fetchFn: big.fetchFn });
-  await r.later;
-  assert.equal(pushed.length, 1, "a long answer is sent whole once, not twice");
-
-  pushed.length = 0;
-  const off = fakeWorld({ gateway: () => answer("Hi."), ntfy });
-  r = await handleRequest({ config: testConfig({ bridge: { speakReplies: false } }), body: glassesBody("hi"), headers: {}, fetchFn: off.fetchFn });
-  await r.later;
-  assert.equal(pushed.length, 0);
 });

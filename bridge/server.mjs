@@ -31,13 +31,6 @@ export const GLASSES_STYLE =
   "When there are several items, put them in one sentence separated by commas or semicolons. " +
   "Don't apologise for or mention earlier answers; just answer the question.";
 
-// The same rules for answers Siri reads aloud (the /ask endpoint).
-export const SPOKEN_STYLE =
-  "You are answering through Siri, which reads your reply aloud to Doug in his AirPods. " +
-  "Reply in a few short spoken sentences. No markdown, headings, bullet or numbered lists, links or emoji. " +
-  "When there are several items, say them in one sentence separated by commas. " +
-  "Don't apologise for or mention earlier answers; just answer the question.";
-
 function sameToken(given, expected) {
   const a = Buffer.from(String(given || ""));
   const b = Buffer.from(String(expected || ""));
@@ -66,7 +59,7 @@ const completion = (content, model = "edith") => ({
   choices: [{ index: 0, message: { role: "assistant", content }, finish_reason: "stop" }],
 });
 
-async function askGateway(config, body, headers, requestId, fetchFn, { style = GLASSES_STYLE, session = glassesSession() } = {}) {
+async function askGateway(config, body, headers, requestId, fetchFn) {
   const res = await fetchFn(config.bridge.gatewayUrl, {
     method: "POST",
     headers: {
@@ -79,8 +72,8 @@ async function askGateway(config, body, headers, requestId, fetchFn, { style = G
     // context without the history (and the cost) growing forever.
     body: JSON.stringify({
       ...body,
-      messages: [{ role: "system", content: style }, ...(Array.isArray(body?.messages) ? body.messages : [])],
-      user: body.user || session,
+      messages: [{ role: "system", content: GLASSES_STYLE }, ...(Array.isArray(body?.messages) ? body.messages : [])],
+      user: body.user || glassesSession(),
       stream: false,
     }),
   });
@@ -138,37 +131,9 @@ export async function handleRequest({ config, body, headers, fetchFn = fetch }) 
   if (say.length < oneLine(full).length && config.ntfy.topic) {
     say = toGlasses(full, config.bridge.maxChars - 22).replace(/…$/, "") + "… (rest on your phone)";
     later = notify(config, { message: full, title: `EDITH: ${text.slice(0, 40)}` }, fetchFn).catch(() => {});
-  } else if (config.bridge.speakReplies !== false && config.ntfy.topic) {
-    // Read-aloud copy for AirPods; the long and late answers above already went.
-    later = notify(config, { message: oneLine(full), title: "EDITH" }, fetchFn).catch(() => {});
   }
   await log({ kind: "reply", output: say, ms });
   return { status: 200, json: completion(say), later };
-}
-
-// Siri Shortcut: POST /ask with {"text": "..."} (or the words as a plain-text
-// body) and get the whole answer back as plain text, for Siri to read aloud.
-// No 400-character trim and no phone notification; logged as source "siri".
-export const siriSession = (now = new Date()) => `siri-${now.toLocaleDateString("en-CA", { timeZone: "America/New_York" })}`;
-
-export async function handleAsk({ config, raw, fetchFn = fetch }) {
-  let text = String(raw || "").trim();
-  try { const j = JSON.parse(text); if (j && typeof j === "object") text = String(j.text ?? j.question ?? "").trim(); } catch {}
-  const requestId = newRequestId();
-  const started = Date.now();
-  const log = (entry) => audit(config, { requestId, source: "siri", agent: "openclaw", ...entry }, fetchFn);
-  if (!text) return { status: 400, text: "I didn't catch a question." };
-  await log({ kind: "request", input: text });
-  try {
-    const content = await askGateway(config, { messages: [{ role: "user", content: text }] }, {}, requestId, fetchFn, { style: SPOKEN_STYLE, session: siriSession() });
-    const say = oneLine(content);
-    await log({ kind: "reply", output: say, ms: Date.now() - started });
-    return { status: 200, text: say };
-  } catch (err) {
-    const say = `Sorry, EDITH couldn't answer: ${err.message}`;
-    await log({ kind: "reply", output: say, ms: Date.now() - started, ok: false, error: err.message });
-    return { status: 200, text: say };
-  }
 }
 
 export function createBridge(config = loadConfig(), fetchFn = fetch) {
@@ -199,11 +164,6 @@ export function createBridge(config = loadConfig(), fetchFn = fetch) {
     for await (const chunk of req) {
       raw += chunk;
       if (raw.length > 1_000_000) return send(413, { error: { message: "Too big" } });
-    }
-    if (path === "/ask") {
-      const r = await handleAsk({ config, raw, fetchFn });
-      res.writeHead(r.status, { "Content-Type": "text/plain; charset=utf-8" });
-      return res.end(r.text);
     }
     let body;
     try { body = JSON.parse(raw || "{}"); } catch { return send(400, { error: { message: "Send JSON" } }); }

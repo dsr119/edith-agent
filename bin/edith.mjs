@@ -3,10 +3,13 @@
 // log, with what went in, what came out, how long it took and any error.
 //
 //   edith shop "book Mike Tuesday at 3" [--location "South Side"] [--new] [--session main]
-//   edith todo list [--list shop] [--all]
-//   edith todo add "Order more thumb tape" [--due 2026-12-22] [--list shop] [--notes ...] [--priority 1]
+//   edith todo list [--tag shop] [--important] [--project "Proshop Website"] [--all]
+//   edith todo add "Order more thumb tape" [--due 2026-12-22] [--tag shop,iu19] [--important] [--project ...] [--notes ...]
 //   edith todo done 12 | undo 12 | delete 12
-//   edith todo edit 12 [--title ...] [--due ...] [--list ...] [--notes ...] [--priority ...]
+//   edith todo edit 12 [--title ...] [--due ...] [--tag ...] [--important | --not-important] [--project ...] [--notes ...]
+//   edith project list [--status doing] [--all]
+//   edith project add "SSD swap" [--status todo] [--due ...]
+//   edith project move "SSD swap" doing
 //   edith notify "Mike's ball is drilled" [--title "Shop"] [--priority high]
 //   edith log [--limit 20] [--errors] [--since 2026-12-20]
 //   edith check
@@ -14,7 +17,7 @@ import { parseArgs } from "node:util";
 import { loadConfig, d1Ready } from "../src/config.mjs";
 import { audit, recent } from "../src/audit.mjs";
 import { askShop } from "../src/shop.mjs";
-import { addTodo, listTodos, removeTodo, speakTodos, updateTodo } from "../src/todo.mjs";
+import { addProject, addTodo, listProjects, listTodos, moveProject, removeTodo, speakProjects, speakTodos, updateTodo } from "../src/todo.mjs";
 import { notify } from "../src/notify.mjs";
 import { query } from "../src/d1.mjs";
 
@@ -22,7 +25,12 @@ const OPTIONS = {
   location: { type: "string" },
   session: { type: "string" },
   new: { type: "boolean" },
-  list: { type: "string" },
+  tag: { type: "string" },
+  important: { type: "boolean" },
+  "not-important": { type: "boolean" },
+  project: { type: "string" },
+  status: { type: "string" },
+  time: { type: "string" },
   all: { type: "boolean" },
   due: { type: "string" },
   notes: { type: "string" },
@@ -36,7 +44,7 @@ const OPTIONS = {
 export async function run(argv, { config = loadConfig(), fetchFn = fetch, out = console.log } = {}) {
   const { values: o, positionals: p } = parseArgs({ args: argv, options: OPTIONS, allowPositionals: true });
   const [cmd, sub, ...rest] = p;
-  const name = [cmd, cmd === "todo" ? sub : null].filter(Boolean).join(" ");
+  const name = [cmd, cmd === "todo" || cmd === "project" ? sub : null].filter(Boolean).join(" ");
   const started = Date.now();
   const input = { args: p.slice(1), options: o };
   let output;
@@ -63,6 +71,8 @@ async function dispatch(cmd, sub, rest, o, config, fetchFn) {
     }
     case "todo":
       return todo(sub, rest, o, config, fetchFn);
+    case "project":
+      return project(sub, rest, o, config, fetchFn);
     case "notify":
       await notify(config, { message: [sub, ...rest].join(" "), title: o.title, priority: o.priority }, fetchFn);
       return "Sent.";
@@ -74,34 +84,55 @@ async function dispatch(cmd, sub, rest, o, config, fetchFn) {
       return check(config, fetchFn);
     case undefined:
     case "help":
-      return "Commands: shop, todo, notify, log, check. See the top of bin/edith.mjs.";
+      return "Commands: shop, todo, project, notify, log, check. See the top of bin/edith.mjs.";
     default:
-      throw new Error(`Unknown command "${cmd}". Try: shop, todo, notify, log, check`);
+      throw new Error(`Unknown command "${cmd}". Try: shop, todo, project, notify, log, check`);
   }
 }
 
 async function todo(sub, rest, o, config, fetchFn) {
   const id = rest[0];
+  const said = (t) => `#${t.id}: ${t.title}${t.due ? ` (due ${t.due})` : ""}`;
   switch (sub) {
     case "list":
     case undefined:
-      return speakTodos(await listTodos(config, { list: o.list, includeDone: o.all, limit: o.limit }, fetchFn));
+      return speakTodos(await listTodos(config, { tag: o.tag, important: o.important, project: o.project, includeDone: o.all, limit: o.limit }, fetchFn));
     case "add": {
-      const t = await addTodo(config, { title: rest.join(" "), due: o.due, list: o.list, notes: o.notes, priority: o.priority }, fetchFn);
-      return `Added #${t.id}: ${t.title}${t.due ? ` (due ${t.due})` : ""}`;
+      const t = await addTodo(config, { title: rest.join(" "), due: o.due, tags: o.tag, important: o.important, project: o.project, notes: o.notes, time: o.time }, fetchFn);
+      return `Added ${said(t)}${t.project ? ` to ${t.project}` : ""}`;
     }
     case "done":
-      return `Done: #${(await updateTodo(config, id, { done: true }, fetchFn)).id}`;
+      return `Done: ${said(await updateTodo(config, id, { done: true }, fetchFn))}`;
     case "undo":
-      return `Back on the list: #${(await updateTodo(config, id, { done: false }, fetchFn)).id}`;
+      return `Back on the list: ${said(await updateTodo(config, id, { done: false }, fetchFn))}`;
     case "edit": {
-      const t = await updateTodo(config, id, { title: o.title, due: o.due, list: o.list, notes: o.notes, priority: o.priority }, fetchFn);
-      return `Updated #${t.id}: ${t.title}${t.due ? ` (due ${t.due})` : ""}`;
+      const important = o.important ? true : o["not-important"] ? false : undefined;
+      const t = await updateTodo(config, id, { title: o.title, due: o.due, tags: o.tag, important, project: o.project, notes: o.notes, time: o.time }, fetchFn);
+      return `Updated ${said(t)}`;
     }
     case "delete":
       return `Deleted #${(await removeTodo(config, id, fetchFn)).id}`;
     default:
       throw new Error(`Unknown todo command "${sub}". Try: list, add, done, undo, edit, delete`);
+  }
+}
+
+async function project(sub, rest, o, config, fetchFn) {
+  switch (sub) {
+    case "list":
+    case undefined:
+      return speakProjects(await listProjects(config, { status: o.status, includeDone: o.all }, fetchFn));
+    case "add": {
+      const p = await addProject(config, { title: rest.join(" "), status: o.status, due: o.due, tags: o.tag }, fetchFn);
+      return `Added project #${p.id}: ${p.title} [${p.status}]`;
+    }
+    case "move": {
+      const status = rest.at(-1);
+      const p = await moveProject(config, rest.slice(0, -1).join(" "), status, fetchFn);
+      return `Moved #${p.id} ${p.title} to ${p.status}`;
+    }
+    default:
+      throw new Error(`Unknown project command "${sub}". Try: list, add, move`);
   }
 }
 

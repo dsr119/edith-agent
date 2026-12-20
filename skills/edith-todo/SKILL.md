@@ -1,22 +1,29 @@
 ---
 name: edith-todo
-description: Doug's personal TODO list. Use to show, add, finish, reopen, change or delete to-dos, reminders of things to do, and shopping or errand lists.
+description: Doug's to-do list and projects (the same list as his Punchlist app). Use to show, add, finish, reopen, change, star or delete to-dos, and to list, add or move projects on his board.
 ---
 
-# EDITH to-do list
+# EDITH to-do list and projects
 
-Doug's to-dos live in his EDITH database. Use the `edith todo` command:
+Doug's to-dos and projects are the same ones he sees in Punchlist. Use the
+`edith` command:
 
 ```
-edith todo list [--list shop] [--all]
-edith todo add "<title>" [--due YYYY-MM-DD] [--list <name>] [--notes "<details>"] [--priority 1]
+edith todo list [--tag shop] [--important] [--project "<name>"] [--all]
+edith todo add "<title>" [--due YYYY-MM-DD] [--tag shop,iu19] [--important] [--project "<name>"] [--notes "<details>"]
 edith todo done <id>
 edith todo undo <id>
-edith todo edit <id> [--title "..."] [--due YYYY-MM-DD] [--list <name>] [--notes "..."] [--priority N]
+edith todo edit <id> [--title "..."] [--due YYYY-MM-DD] [--tag ...] [--important | --not-important] [--project "<name>"] [--notes "..."]
 edith todo delete <id>
+
+edith project list [--status doing] [--all]
+edith project add "<name>" [--status backlog|todo|doing|done] [--due YYYY-MM-DD]
+edith project move "<name or #id>" <backlog|todo|doing|done>
 ```
 
-- Lists Doug uses: `inbox` (default), `shop`, `home`, `work`. Make a new one only if he names it.
+- Tags are how Doug groups things (for example `iu19` for work). Use the tags he already uses; `edith todo list --all` shows them.
+- "Important" or "star it" means `--important`. Starred items list first.
+- A to-do that belongs to a project is one of its subtasks: add it with `--project`.
 - Turn spoken dates into YYYY-MM-DD in Doug's time zone (America/New_York): "Friday" means the coming Friday.
 - To finish or change one by name, run `edith todo list` first and use the matching `#id`. If two match, ask which.
 - Ask before `delete`. `done` needs no confirmation.

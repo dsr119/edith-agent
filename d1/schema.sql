@@ -20,16 +20,39 @@ CREATE TABLE IF NOT EXISTS audit_log (
 CREATE INDEX IF NOT EXISTS audit_log_ts ON audit_log (ts);
 CREATE INDEX IF NOT EXISTS audit_log_request ON audit_log (request_id);
 
+-- To-dos and projects mirror Punchlist (Doug's to-do artifact) field for
+-- field, so Punchlist and the glasses share one list. `id` is the short
+-- number the agent says out loud (#12); `uid` is Punchlist's own id.
 CREATE TABLE IF NOT EXISTS todos (
-  id          INTEGER PRIMARY KEY AUTOINCREMENT,
-  title       TEXT    NOT NULL,
-  notes       TEXT,
-  due         TEXT,                          -- YYYY-MM-DD
-  list        TEXT    NOT NULL DEFAULT 'inbox',
-  priority    INTEGER NOT NULL DEFAULT 0,    -- higher = more urgent
-  done        INTEGER NOT NULL DEFAULT 0,
-  created_at  TEXT    NOT NULL,
-  updated_at  TEXT    NOT NULL,
-  deleted_at  TEXT                           -- soft delete
+  id           INTEGER PRIMARY KEY AUTOINCREMENT,
+  uid          TEXT    NOT NULL UNIQUE,
+  title        TEXT    NOT NULL,
+  notes        TEXT    NOT NULL DEFAULT '',
+  due          TEXT,                         -- YYYY-MM-DD
+  time_of_day  TEXT,                         -- Punchlist's time-of-day choice, or NULL
+  important    INTEGER NOT NULL DEFAULT 0,   -- Punchlist's star
+  tags         TEXT    NOT NULL DEFAULT '[]',-- JSON array, e.g. ["iu19"]
+  project_uid  TEXT,                         -- projects.uid when it's a subtask
+  done         INTEGER NOT NULL DEFAULT 0,
+  completed_at TEXT,
+  created_at   TEXT    NOT NULL,
+  updated_at   TEXT    NOT NULL,
+  deleted_at   TEXT                          -- soft delete
 );
 CREATE INDEX IF NOT EXISTS todos_open ON todos (deleted_at, done, due);
+
+CREATE TABLE IF NOT EXISTS projects (
+  id           INTEGER PRIMARY KEY AUTOINCREMENT,
+  uid          TEXT    NOT NULL UNIQUE,
+  title        TEXT    NOT NULL,
+  notes        TEXT    NOT NULL DEFAULT '',
+  due          TEXT,
+  status       TEXT    NOT NULL DEFAULT 'backlog', -- backlog | todo | doing | done (Punchlist board column)
+  color        TEXT    NOT NULL DEFAULT 'blue',
+  sort_order   REAL    NOT NULL DEFAULT 0,
+  tags         TEXT    NOT NULL DEFAULT '[]',
+  created_at   TEXT    NOT NULL,
+  updated_at   TEXT    NOT NULL,
+  deleted_at   TEXT
+);
+CREATE INDEX IF NOT EXISTS projects_board ON projects (deleted_at, status, sort_order);

@@ -14,27 +14,33 @@ async function cli(config, w, ...argv) {
 test("to-do list: add, list, edit, done, undo, delete", async () => {
   const config = testConfig();
   const w = fakeWorld();
-  let r = await cli(config, w, "todo", "add", "Order", "thumb", "tape", "--due", "2026-12-22", "--list", "shop");
+  let r = await cli(config, w, "todo", "add", "Order", "thumb", "tape", "--due", "2026-12-22", "--tag", "shop, #IU19");
   assert.equal(r.code, 0);
   assert.equal(r.text, "Added #1: Order thumb tape (due 2026-12-22)");
+  assert.equal(w.db.prepare("SELECT tags FROM todos WHERE id = 1").get().tags, '["shop","iu19"]');
+  assert.match(w.db.prepare("SELECT uid FROM todos WHERE id = 1").get().uid, /^[a-z0-9]{10,}$/, "a Punchlist-style id");
   await cli(config, w, "todo", "add", "Call", "Mike");
 
   r = await cli(config, w, "todo", "list");
-  assert.equal(r.text, "#1 Order thumb tape (due 2026-12-22)\n#2 Call Mike");
-  r = await cli(config, w, "todo", "list", "--list", "shop");
-  assert.equal(r.text, "#1 Order thumb tape (due 2026-12-22)");
+  assert.equal(r.text, "#1 Order thumb tape (due 2026-12-22) #shop #iu19\n#2 Call Mike");
+  r = await cli(config, w, "todo", "list", "--tag", "shop");
+  assert.equal(r.text, "#1 Order thumb tape (due 2026-12-22) #shop #iu19");
 
-  r = await cli(config, w, "todo", "edit", "2", "--title", "Call Mike Smith", "--due", "2026-12-21");
-  assert.equal(r.text, "Updated #2: Call Mike Smith (due 2026-12-21)");
+  r = await cli(config, w, "todo", "edit", "2", "--title", "Call Mike Smith", "--important");
+  assert.equal(r.text, "Updated #2: Call Mike Smith");
   r = await cli(config, w, "todo", "list");
-  assert.match(r.text, /^#2 Call Mike Smith/, "sorted by due date");
+  assert.match(r.text, /^#2 \* Call Mike Smith/, "starred first");
+  r = await cli(config, w, "todo", "list", "--important");
+  assert.equal(r.text, "#2 * Call Mike Smith");
 
   await cli(config, w, "todo", "done", "1");
+  assert.ok(w.db.prepare("SELECT completed_at FROM todos WHERE id = 1").get().completed_at);
   r = await cli(config, w, "todo", "list");
   assert.doesNotMatch(r.text, /thumb tape/);
   r = await cli(config, w, "todo", "list", "--all");
-  assert.match(r.text, /#1 Order thumb tape \(due 2026-12-22\) \[done\]/);
+  assert.match(r.text, /#1 Order thumb tape .*\[done\]/);
   await cli(config, w, "todo", "undo", "1");
+  assert.equal(w.db.prepare("SELECT completed_at FROM todos WHERE id = 1").get().completed_at, null);
 
   r = await cli(config, w, "todo", "delete", "2");
   assert.equal(r.text, "Deleted #2");
@@ -42,6 +48,28 @@ test("to-do list: add, list, edit, done, undo, delete", async () => {
   assert.equal(r.code, 1);
   assert.equal(r.text, "Error: No to-do #2");
   assert.equal(w.db.prepare("SELECT COUNT(*) AS n FROM todos").get().n, 2, "deletes are soft");
+});
+
+test("projects: add, subtasks, move, list", async () => {
+  const config = testConfig();
+  const w = fakeWorld();
+  let r = await cli(config, w, "project", "add", "SSD", "Swap", "--status", "todo");
+  assert.equal(r.text, "Added project #1: SSD Swap [todo]");
+  await cli(config, w, "project", "add", "Proshop", "Website");
+  r = await cli(config, w, "todo", "add", "Buy", "the", "SSD", "--project", "ssd");
+  assert.equal(r.text, "Added #1: Buy the SSD to SSD Swap");
+  await cli(config, w, "todo", "done", "1");
+
+  r = await cli(config, w, "project", "list");
+  assert.equal(r.text, "#1 SSD Swap [todo] 1/1\n#2 Proshop Website [backlog]");
+  r = await cli(config, w, "project", "move", "proshop", "website", "in progress");
+  assert.equal(r.text, "Moved #2 Proshop Website to doing");
+  r = await cli(config, w, "project", "list", "--status", "doing");
+  assert.equal(r.text, "#2 Proshop Website [doing]");
+  r = await cli(config, w, "todo", "list", "--project", "#1", "--all");
+  assert.match(r.text, /Buy the SSD \(SSD Swap\) \[done\]/);
+  r = await cli(config, w, "project", "move", "nope", "doing");
+  assert.equal(r.text, 'Error: No project matching "nope"');
 });
 
 test("every command is audited, failures included", async () => {

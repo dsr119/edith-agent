@@ -183,6 +183,29 @@ Plain `http://` on port 8790 works with the Even app. Tailscale Serve (an `https
 3. Say: **"Hey Even, what's on today at the shop?"**
 4. Check `edith log` on the Mac: the request, the shop call and the reply are all there.
 
+## 10. Extras
+
+**Auto-update from GitHub.** Every 15 minutes the Mac fast-forwards `main`, runs the tests and, only if they pass, restarts the bridge (and OpenClaw when skills changed). It does nothing while the Mac is on another branch or has local edits, and texts your phone through ntfy if an update fails. Log: `~/.edith/update.log`.
+
+```bash
+cd ~/edith-agent && git checkout main && git pull
+sed "s#__REPO__#$HOME/edith-agent#; s#__HOME__#$HOME#; s#__NODEBIN__#$(dirname $(which node))#" \
+  tools/com.edith.update.plist > ~/Library/LaunchAgents/com.edith.update.plist
+launchctl load ~/Library/LaunchAgents/com.edith.update.plist
+```
+
+**Morning briefing at 7:30.** `edith briefing` asks both shops for today's appointments, adds overdue, due-today and starred to-dos, and sends it to your phone (and the G2, through ntfy). "Hey Even, brief me" gives the same thing on the glasses. Try it without sending: `edith briefing --no-send`.
+
+```bash
+sed "s#__NODE__#$(which node)#; s#__REPO__#$HOME/edith-agent#; s#__HOME__#$HOME#" \
+  tools/com.edith.briefing.plist > ~/Library/LaunchAgents/com.edith.briefing.plist
+launchctl load ~/Library/LaunchAgents/com.edith.briefing.plist
+```
+
+**Spec sheets.** `edith spec "Joe Sutton"` reads a bowler's current sheet from ProshopSpeccy (read-only). "Hey Even, pull up Joe Sutton's specs."
+
+**Texts (iMessage).** Sign in to Messages on the Mac with your Apple ID first. `edith text "Mike" "Your ball is ready"` only shows who and what; it sends with `--yes`, which EDITH runs only after you say yes to the read-back. The first time, macOS asks whether Terminal or node may control **Messages** and **Contacts**: click **OK**/**Allow** (or System Settings → Privacy & Security → Automation).
+
 ## If something's off
 
 - Glasses say nothing: is Tailscale on on the iPhone? `curl http://<tailscale ip>:8790/health` from the Mac.

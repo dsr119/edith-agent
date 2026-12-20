@@ -17,10 +17,19 @@ import { createServer } from "node:http";
 import { timingSafeEqual } from "node:crypto";
 import { loadConfig } from "../src/config.mjs";
 import { audit, newRequestId } from "../src/audit.mjs";
-import { plain, toGlasses } from "../src/display.mjs";
+import { oneLine, plain, toGlasses } from "../src/display.mjs";
 import { notify } from "../src/notify.mjs";
 
 const ON_IT = "On it. I'll send the answer to your phone.";
+
+// Sent ahead of the conversation on every glasses request, so the agent
+// answers in a shape the G2 can show.
+export const GLASSES_STYLE =
+  "You are answering through Doug's Even G2 smart glasses, which show about 400 characters of plain text. " +
+  "Reply in one or two short spoken-style sentences, under 400 characters. " +
+  "No markdown, no headings, no bullet or numbered lists, no links, no emoji. " +
+  "When there are several items, put them in one sentence separated by commas or semicolons. " +
+  "Don't apologise for or mention earlier answers; just answer the question.";
 
 function sameToken(given, expected) {
   const a = Buffer.from(String(given || ""));
@@ -61,7 +70,12 @@ async function askGateway(config, body, headers, requestId, fetchFn) {
     },
     // One OpenClaw conversation per day, so "Hey Even" follow-ups keep their
     // context without the history (and the cost) growing forever.
-    body: JSON.stringify({ ...body, user: body.user || glassesSession(), stream: false }),
+    body: JSON.stringify({
+      ...body,
+      messages: [{ role: "system", content: GLASSES_STYLE }, ...(Array.isArray(body?.messages) ? body.messages : [])],
+      user: body.user || glassesSession(),
+      stream: false,
+    }),
   });
   const out = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(out?.error?.message || out?.error || `OpenClaw said ${res.status}`);
@@ -114,7 +128,7 @@ export async function handleRequest({ config, body, headers, fetchFn = fetch }) 
   const full = plain(first.content);
   let say = toGlasses(full, config.bridge.maxChars);
   let later = Promise.resolve();
-  if (say.length < full.length && config.ntfy.topic) {
+  if (say.length < oneLine(full).length && config.ntfy.topic) {
     say = toGlasses(full, config.bridge.maxChars - 22).replace(/…$/, "") + "… (rest on your phone)";
     later = notify(config, { message: full, title: `EDITH: ${text.slice(0, 40)}` }, fetchFn).catch(() => {});
   }

@@ -50,6 +50,6 @@ const problems = [];
 if (res.status !== 200) problems.push(`status ${res.status}`);
 if (secs > 25) problems.push(`slow (${secs.toFixed(1)}s, limit ~30s)`);
 if (String(reply).length > GLASSES_MAX) problems.push(`too long (${String(reply).length} chars)`);
-if (/[*#`]|\]\(/.test(String(reply))) problems.push("contains markdown");
+if (/[*`]|\]\(|(^|\n)\s*#|\n\s*(-|\d+[.)])\s/.test(String(reply))) problems.push("contains markdown");
 console.log(problems.length ? `PROBLEMS: ${problems.join(", ")}` : "OK: fits the glasses.");
 process.exit(problems.length ? 1 : 0);

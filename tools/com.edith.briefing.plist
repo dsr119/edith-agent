@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Sends the morning briefing (edith briefing) at 7:30 AM, Mac local time
+  (America/New_York). Install (docs/mac-setup.md):
+    sed "s#__NODE__#$(which node)#; s#__REPO__#$HOME/edith-agent#; s#__HOME__#$HOME#" \
+      tools/com.edith.briefing.plist > ~/Library/LaunchAgents/com.edith.briefing.plist
+    launchctl load ~/Library/LaunchAgents/com.edith.briefing.plist
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.edith.briefing</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>__NODE__</string>
+    <string>__REPO__/bin/edith.mjs</string>
+    <string>briefing</string>
+  </array>
+  <key>StartCalendarInterval</key>
+  <dict>
+    <key>Hour</key><integer>7</integer>
+    <key>Minute</key><integer>30</integer>
+  </dict>
+  <key>StandardOutPath</key><string>__HOME__/.edith/briefing.log</string>
+  <key>StandardErrorPath</key><string>__HOME__/.edith/briefing.log</string>
+</dict>
+</plist>

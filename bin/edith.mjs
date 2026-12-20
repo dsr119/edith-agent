@@ -12,6 +12,7 @@
 //   edith project move "SSD swap" doing
 //   edith notify "Mike's ball is drilled" [--title "Shop"] [--priority high]
 //   edith spec "Joe Sutton"            (a bowler's current spec sheet, read-only)
+//   edith briefing [--no-send]          (today at both shops + to-dos; sends it to the phone)
 //   edith log [--limit 20] [--errors] [--since 2026-12-20]
 //   edith check
 import { parseArgs } from "node:util";
@@ -22,6 +23,7 @@ import { addProject, addTodo, listProjects, listTodos, moveProject, removeTodo, 
 import { notify } from "../src/notify.mjs";
 import { query } from "../src/d1.mjs";
 import { lookupSpec } from "../src/spec.mjs";
+import { sendBriefing } from "../src/briefing.mjs";
 
 const OPTIONS = {
   location: { type: "string" },
@@ -41,6 +43,7 @@ const OPTIONS = {
   limit: { type: "string" },
   errors: { type: "boolean" },
   since: { type: "string" },
+  "no-send": { type: "boolean" },
 };
 
 export async function run(argv, { config = loadConfig(), fetchFn = fetch, out = console.log } = {}) {
@@ -71,6 +74,8 @@ async function dispatch(cmd, sub, rest, o, config, fetchFn) {
       const r = await askShop(config, { text, session: o.session, location: o.location, fresh: o.new }, fetchFn);
       return r.done ? r.say : `${r.say}\n(EDITH is waiting for an answer: run edith shop again with Doug's reply.)`;
     }
+    case "briefing":
+      return sendBriefing(config, { send: !o["no-send"], fetchFn });
     case "spec":
       return lookupSpec(config, [sub, ...rest].filter(Boolean).join(" "), fetchFn);
     case "todo":
@@ -88,9 +93,9 @@ async function dispatch(cmd, sub, rest, o, config, fetchFn) {
       return check(config, fetchFn);
     case undefined:
     case "help":
-      return "Commands: shop, spec, todo, project, notify, log, check. See the top of bin/edith.mjs.";
+      return "Commands: shop, spec, briefing, todo, project, notify, log, check. See the top of bin/edith.mjs.";
     default:
-      throw new Error(`Unknown command "${cmd}". Try: shop, spec, todo, project, notify, log, check`);
+      throw new Error(`Unknown command "${cmd}". Try: shop, spec, briefing, todo, project, notify, log, check`);
   }
 }
 

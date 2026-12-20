@@ -139,14 +139,27 @@ export async function handleRequest({ config, body, headers, fetchFn = fetch }) 
 export function createBridge(config = loadConfig(), fetchFn = fetch) {
   if (!config.bridge.glassesToken) throw new Error("Set bridge.glassesToken in ~/.edith/config.json first");
   return createServer(async (req, res) => {
+    // One line per request in ~/.edith/bridge.log, so a failed "verify" from
+    // the Even app shows what it asked for. Never logs headers or tokens.
+    const t0 = Date.now();
+    const authed = () => sameToken(String(req.headers.authorization || "").replace(/^Bearer\s+/i, ""), config.bridge.glassesToken);
+    res.on("finish", () => {
+      const auth = req.headers.authorization ? (authed() ? "token ok" : "wrong token") : "no token";
+      console.log(`${new Date().toISOString()} ${req.socket.remoteAddress} ${req.method} ${req.url} ${auth} -> ${res.statusCode} (${Date.now() - t0}ms)`);
+    });
     const send = (status, obj) => {
       res.writeHead(status, { "Content-Type": "application/json" });
       res.end(JSON.stringify(obj));
     };
     if (req.method === "GET" && req.url === "/health") return send(200, { ok: true });
+    if (!authed()) return send(401, { error: { message: "Wrong token" } });
+    // The Even app's "verify" step: it lists models, then GETs the endpoint.
+    const path = String(req.url || "").split("?")[0].replace(/\/+$/, "");
+    if (req.method === "GET" && path.endsWith("/models")) {
+      return send(200, { object: "list", data: [{ id: "edith", object: "model", created: 0, owned_by: "edith" }] });
+    }
+    if (req.method === "GET" || req.method === "HEAD") return send(200, { ok: true, agent: "edith" });
     if (req.method !== "POST") return send(405, { error: { message: "POST only" } });
-    const token = String(req.headers.authorization || "").replace(/^Bearer\s+/i, "");
-    if (!sameToken(token, config.bridge.glassesToken)) return send(401, { error: { message: "Wrong token" } });
     let raw = "";
     for await (const chunk of req) {
       raw += chunk;

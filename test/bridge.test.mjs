@@ -109,3 +109,22 @@ test("the glasses style rules go to OpenClaw first, and a flattened list is not 
   assert.equal(replyText(r), "Open: Clean room; Clean car");
   assert.equal(pushed.length, 0);
 });
+
+test("the Even app's verify calls (GET models, GET the endpoint) pass with the token, and only with it", async () => {
+  const config = testConfig();
+  const w = fakeWorld({ gateway: () => answer("hi") });
+  const server = createBridge(config, w.fetchFn);
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const get = (path, token) => fetch(`${base}${path}`, { headers: token ? { Authorization: `Bearer ${token}` } : {} });
+  try {
+    const models = await get("/v1/models", "glasses");
+    assert.equal(models.status, 200);
+    assert.equal((await models.json()).data[0].id, "edith");
+    assert.equal((await get("/v1/chat/completions", "glasses")).status, 200);
+    assert.equal((await get("/v1/models", "nope")).status, 401);
+    assert.equal((await get("/v1/chat/completions")).status, 401);
+  } finally {
+    server.close();
+  }
+});

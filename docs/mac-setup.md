@@ -21,10 +21,19 @@ Open Terminal and run:
 xcode-select --install          # git; skip if it says already installed
 ```
 
-Install Node 22 or newer from [nodejs.org](https://nodejs.org) (the macOS installer). Check:
+Install Node 24 LTS. OpenClaw needs 24.16 or newer (or 26.1+), so Node 22 is not enough.
+With Homebrew (no admin password needed if Homebrew is yours):
 
 ```bash
-node -v   # v22 or higher
+brew install node@24 gh
+echo 'eval "$(/opt/homebrew/bin/brew shellenv)"' >> ~/.zprofile
+echo 'export PATH="/opt/homebrew/opt/node@24/bin:$PATH"' >> ~/.zprofile
+```
+
+Open a new Terminal window and check:
+
+```bash
+node -v   # v24.16 or higher
 ```
 
 ## 2. Tailscale (private link from your iPhone to the Mac)
@@ -91,10 +100,19 @@ curl -fsSL https://openclaw.ai/install.sh | bash
 In the wizard:
 
 - Model provider: **Anthropic**, API key from console.anthropic.com (type it yourself; never paste it in chat).
-- Model: **Claude Haiku 5.5** (`claude-haiku-5-5`).
+- Model: the wizard's list may not include Haiku yet (searching "haiku" finds nothing). Keep the default and switch afterwards (below).
+- Leave the Anthropic workspace ID blank. Answer **No** to memory embeddings and **Skip for now** to extra skill dependencies.
 - Install the background service when asked (`--install-daemon`).
+- If the "AI access test" fails, the key usually didn't paste whole (it starts with `sk-ant-api03-`) or the account has no credit. Pick "Fix model/auth setup" and paste it again.
 
-Then edit OpenClaw's config (`~/.openclaw/openclaw.json`) so the gateway stays on this Mac only and has its chat endpoint on:
+Switch the model to Haiku, which costs a fraction of a cent per question:
+
+```bash
+openclaw models set anthropic/claude-haiku-5-5
+openclaw models status --plain   # anthropic/claude-haiku-5-5
+```
+
+Then set the gateway so it stays on this Mac only and has its chat endpoint on. The easiest way is `openclaw config patch --stdin` with this object (it validates the config), or edit `~/.openclaw/openclaw.json`:
 
 ```json5
 {
@@ -107,7 +125,7 @@ Then edit OpenClaw's config (`~/.openclaw/openclaw.json`) so the gateway stays o
 }
 ```
 
-Restart OpenClaw. Check:
+Restart OpenClaw (`openclaw gateway restart`). Check:
 
 ```bash
 curl -s http://127.0.0.1:18789/v1/chat/completions \
@@ -117,12 +135,15 @@ curl -s http://127.0.0.1:18789/v1/chat/completions \
 
 ## 7. Skills
 
+OpenClaw skips symlinked skill folders ("escaped skill path outside its configured root"), so point it at the repo's skills folder instead:
+
 ```bash
-mkdir -p ~/.openclaw/workspace/skills
-ln -s ~/edith-agent/skills/* ~/.openclaw/workspace/skills/
+openclaw config set skills.load.extraDirs '["'"$HOME"'/edith-agent/skills"]' --strict-json
+openclaw gateway restart
+openclaw skills list | grep edith   # edith-log, edith-notify, edith-shop, edith-todo: ready
 ```
 
-Restart OpenClaw. Check by typing to OpenClaw (its chat or `openclaw` CLI):
+Then check by typing to OpenClaw (its chat or `openclaw` CLI):
 "what's on today at the shop?" and "add buy thumb tape to my list". Then
 `edith log` shows both.
 
@@ -133,7 +154,7 @@ Try it by hand first:
 ```bash
 cd ~/edith-agent && npm run bridge     # leave running
 # second Terminal window:
-cd ~/edith-agent && npm run glasses-test -- --url http://<tailscale ip>:8790/ "what's on today at the shop"
+cd ~/edith-agent && npm run glasses-test -- --url http://<tailscale ip>:8790/v1/chat/completions "what's on today at the shop"
 ```
 
 Check: `OK: fits the glasses.` Stop the bridge (Ctrl-C), then make it start by itself:
@@ -145,13 +166,20 @@ launchctl load ~/Library/LaunchAgents/com.edith.bridge.plist
 curl -s http://<tailscale ip>:8790/health    # {"ok":true}
 ```
 
+The bridge listens only on `bridge.host`, the Mac's Tailscale address (for example `100.125.75.56`), so nothing outside your own Tailscale devices can reach it. After changing `~/.edith/config.json`, restart it with `launchctl kickstart -k gui/$(id -u)/com.edith.bridge`. Every request is written to `~/.edith/bridge.log` as one line (address, method, path, whether the token matched, status), never with the token itself.
+
+Plain `http://` on port 8790 works with the Even app. Tailscale Serve (an `https://….ts.net` address) can't be set up from the command line of the App Store Tailscale app, and isn't needed.
+
 ## 9. The glasses
 
 1. iPhone: Tailscale on.
-2. Even app → Settings → Even AI → Agent Configuration:
-   - Endpoint: `http://<tailscale ip>:8790/`
-   - API key: your `bridge.glassesToken`
-   - Save & Activate.
+2. Even app → Settings → Even AI → Agent Configuration → Custom agent (needs an Even Hub developer account):
+   - Agent name: EDITH
+   - URL: `http://<tailscale ip>:8790/v1/chat/completions`
+   - Token: your `bridge.glassesToken`. Typing 48 characters by hand is error-prone. A QR code works: `brew install qrencode`, then run
+     `node -e 'process.stdout.write(require(process.env.HOME+"/.edith/config.json").bridge.glassesToken)' | qrencode -o ~/.edith/token-qr.png && open ~/.edith/token-qr.png`,
+     scan it with the iPhone camera, copy and paste. Delete the picture afterwards.
+   - Save. The app verifies by calling `GET /v1/models` and `GET /v1/chat/completions` with the token; the bridge answers both. "Couldn't verify the connection" means a wrong token (`wrong token -> 401` in `~/.edith/bridge.log`) or Tailscale off on the iPhone (nothing in the log).
 3. Say: **"Hey Even, what's on today at the shop?"**
 4. Check `edith log` on the Mac: the request, the shop call and the reply are all there.
 

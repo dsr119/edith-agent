@@ -128,3 +128,31 @@ test("the Even app's verify calls (GET models, GET the endpoint) pass with the t
     server.close();
   }
 });
+
+test("Siri's /ask returns the whole spoken answer as plain text, logged as siri", async () => {
+  const config = testConfig();
+  const seen = [];
+  const long = Array.from({ length: 120 }, (_, i) => `item${i}`).join(" ");
+  const w = fakeWorld({ gateway: (body) => { seen.push(body); return answer(`**Here:**\n- ${long}`); } });
+  const server = createBridge(config, w.fetchFn);
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  const ask = (body, token = "glasses", type = "application/json") =>
+    fetch(`http://127.0.0.1:${server.address().port}/ask`, { method: "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": type }, body });
+  try {
+    assert.equal((await ask(JSON.stringify({ text: "hi" }), "nope")).status, 401);
+    const r = await ask(JSON.stringify({ text: "what's on my list" }));
+    assert.equal(r.status, 200);
+    assert.match(r.headers.get("content-type"), /text\/plain/);
+    const said = await r.text();
+    assert.equal(said, `Here: ${long}`, "not trimmed to 400, no markdown");
+    assert.match(seen[0].messages[0].content, /Siri/);
+    assert.match(seen[0].user, /^siri-/);
+    assert.equal((await (await ask("add milk to my list", "glasses", "text/plain")).text()).startsWith("Here:"), true);
+    assert.equal(w.callsTo("https://ntfy.test").length, 0);
+    const rows = w.auditRows();
+    assert.ok(rows.every((x) => x.source === "siri"));
+    assert.equal(rows[0].input, "what's on my list");
+  } finally {
+    server.close();
+  }
+});

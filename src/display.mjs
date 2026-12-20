@@ -21,8 +21,28 @@ export function plain(text) {
     .trim();
 }
 
+// The glasses have no room for lists: "1. a / 2. b" becomes "a; b", and the
+// whole answer becomes one paragraph.
+const ITEM = /^\s*(?:-|\d{1,2}[.)])\s+/;
+export function oneLine(text) {
+  let out = "";
+  let prevItem = false;
+  for (const raw of plain(text).split("\n")) {
+    const isItem = ITEM.test(raw);
+    const line = raw.replace(ITEM, "").trim();
+    if (!line) continue;
+    if (!out) out = line;
+    else if (isItem && prevItem) out += `; ${line}`;
+    else if (/[:;,]$/.test(out)) out += ` ${line}`;
+    else if (isItem) out += `: ${line}`;
+    else out += /[.!?…]$/.test(out) ? ` ${line}` : `. ${line}`;
+    prevItem = isItem;
+  }
+  return out;
+}
+
 export function toGlasses(text, max = GLASSES_MAX) {
-  const s = plain(text);
+  const s = oneLine(text);
   if (s.length <= max) return s;
   const cut = s.slice(0, max - 1);
   const space = cut.lastIndexOf(" ");

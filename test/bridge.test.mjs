@@ -92,3 +92,39 @@ test("the daily session follows Doug's time zone", () => {
   assert.equal(glassesSession(new Date("2026-12-20T03:30:00Z")), "glasses-2026-12-19");
   assert.equal(glassesSession(new Date("2026-12-20T05:30:00Z")), "glasses-2026-12-20");
 });
+
+test("the glasses style rules go to OpenClaw first, and a flattened list is not sent to the phone", async () => {
+  const config = testConfig();
+  const seen = [];
+  const pushed = [];
+  const w = fakeWorld({
+    gateway: (body) => { seen.push(body); return answer("Open:\n1. Clean room\n2. Clean car"); },
+    ntfy: (body) => { pushed.push(body); return {}; },
+  });
+  const r = await handleRequest({ config, body: glassesBody("what's on my list"), headers: {}, fetchFn: w.fetchFn });
+  await r.later;
+  assert.equal(seen[0].messages[0].role, "system");
+  assert.match(seen[0].messages[0].content, /No markdown/);
+  assert.deepEqual(seen[0].messages.slice(1), [{ role: "user", content: "what's on my list" }]);
+  assert.equal(replyText(r), "Open: Clean room; Clean car");
+  assert.equal(pushed.length, 0);
+});
+
+test("the Even app's verify calls (GET models, GET the endpoint) pass with the token, and only with it", async () => {
+  const config = testConfig();
+  const w = fakeWorld({ gateway: () => answer("hi") });
+  const server = createBridge(config, w.fetchFn);
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const get = (path, token) => fetch(`${base}${path}`, { headers: token ? { Authorization: `Bearer ${token}` } : {} });
+  try {
+    const models = await get("/v1/models", "glasses");
+    assert.equal(models.status, 200);
+    assert.equal((await models.json()).data[0].id, "edith");
+    assert.equal((await get("/v1/chat/completions", "glasses")).status, 200);
+    assert.equal((await get("/v1/models", "nope")).status, 401);
+    assert.equal((await get("/v1/chat/completions")).status, 401);
+  } finally {
+    server.close();
+  }
+});

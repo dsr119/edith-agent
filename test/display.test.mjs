@@ -18,3 +18,9 @@ test("long answers are cut on a word, with an ellipsis, within the limit", () =>
   assert.ok(out.endsWith("…"));
   assert.match(out, /word\d+…$/);
 });
+
+test("lists become one line for the glasses", () => {
+  const s = toGlasses("You have 3 open to-dos:\n\n1. Clean room\n2. Clean car\n3. Wire Chromebook cart #iu19\n\nWant me to star one?");
+  assert.equal(s, "You have 3 open to-dos: Clean room; Clean car; Wire Chromebook cart #iu19. Want me to star one?");
+  assert.equal(toGlasses("- milk\n- eggs"), "milk; eggs");
+});

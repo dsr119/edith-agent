@@ -1,0 +1,157 @@
+// The bridge sits between the glasses and OpenClaw on the Mac mini.
+//
+//   G2 "Hey Even" -> Even app -> (Tailscale) -> this bridge -> OpenClaw gateway
+//
+// Why it exists (from people who built this before us):
+// - The Even app gives up after about 30 seconds and shows nothing. The bridge
+//   answers by deadlineMs (22 s) no matter what: a slow job gets "On it" and
+//   its answer arrives later as a phone notification (ntfy), which the G2 shows.
+// - The glasses show ~400 characters of plain text. Replies are cleaned and
+//   trimmed here; a trimmed answer is also sent whole to the phone.
+// - Every request, reply and failure goes to the audit log.
+//
+// The Even app sends an OpenAI-style chat request (POST to the exact URL you
+// enter, Bearer token, body { model, messages }) and expects a chat
+// completion back, not a stream.
+import { createServer } from "node:http";
+import { timingSafeEqual } from "node:crypto";
+import { loadConfig } from "../src/config.mjs";
+import { audit, newRequestId } from "../src/audit.mjs";
+import { plain, toGlasses } from "../src/display.mjs";
+import { notify } from "../src/notify.mjs";
+
+const ON_IT = "On it. I'll send the answer to your phone.";
+
+function sameToken(given, expected) {
+  const a = Buffer.from(String(given || ""));
+  const b = Buffer.from(String(expected || ""));
+  return a.length === b.length && b.length > 0 && timingSafeEqual(a, b);
+}
+
+export function lastUserText(body) {
+  const msgs = Array.isArray(body?.messages) ? body.messages : [];
+  for (let i = msgs.length - 1; i >= 0; i--) {
+    if (msgs[i]?.role !== "user") continue;
+    const c = msgs[i].content;
+    if (typeof c === "string") return c;
+    if (Array.isArray(c)) return c.filter((p) => p?.type === "text").map((p) => p.text).join(" ");
+  }
+  return "";
+}
+
+export const glassesSession = (now = new Date()) =>
+  `glasses-${now.toLocaleDateString("en-CA", { timeZone: "America/New_York" })}`;
+
+const completion = (content, model = "edith") => ({
+  id: `chatcmpl-${newRequestId()}`,
+  object: "chat.completion",
+  created: Math.floor(Date.now() / 1000),
+  model,
+  choices: [{ index: 0, message: { role: "assistant", content }, finish_reason: "stop" }],
+});
+
+async function askGateway(config, body, headers, requestId, fetchFn) {
+  const res = await fetchFn(config.bridge.gatewayUrl, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${config.bridge.gatewayToken}`,
+      "x-openclaw-agent-id": headers["x-openclaw-agent-id"] || "main",
+      "x-edith-request-id": requestId,
+    },
+    // One OpenClaw conversation per day, so "Hey Even" follow-ups keep their
+    // context without the history (and the cost) growing forever.
+    body: JSON.stringify({ ...body, user: body.user || glassesSession(), stream: false }),
+  });
+  const out = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(out?.error?.message || out?.error || `OpenClaw said ${res.status}`);
+  const content = out?.choices?.[0]?.message?.content;
+  if (typeof content !== "string" || !content.trim()) throw new Error("OpenClaw sent an empty answer");
+  return content;
+}
+
+// Handles one glasses request; returns { status, json }. Work that outlives
+// the deadline keeps running; `later` resolves when it is fully finished.
+export async function handleRequest({ config, body, headers, fetchFn = fetch }) {
+  const requestId = newRequestId();
+  const text = lastUserText(body);
+  const started = Date.now();
+  const log = (entry) => audit(config, { requestId, source: "glasses", agent: "openclaw", ...entry }, fetchFn);
+  await log({ kind: "request", input: text });
+
+  let timer;
+  const deadline = new Promise((resolve) => { timer = setTimeout(() => resolve("deadline"), config.bridge.deadlineMs); });
+  const work = askGateway(config, body, headers, requestId, fetchFn).then(
+    (content) => ({ content }),
+    (error) => ({ error }),
+  );
+  const first = await Promise.race([work, deadline]);
+  clearTimeout(timer);
+
+  if (first === "deadline") {
+    const later = work.then(async (r) => {
+      const ms = Date.now() - started;
+      if (r.error) {
+        await log({ kind: "error", name: "late answer", output: null, ok: false, error: r.error.message, ms });
+        await notify(config, { message: `Sorry, that one failed: ${r.error.message}`, title: "EDITH", priority: "high" }, fetchFn).catch(() => {});
+        return;
+      }
+      const full = plain(r.content);
+      const sent = await notify(config, { message: full, title: `EDITH: ${text.slice(0, 40)}` }, fetchFn).then(() => true, () => false);
+      await log({ kind: "alert", name: "late answer", output: full, ms, ok: sent, error: sent ? null : "ntfy failed" });
+    });
+    await log({ kind: "reply", output: ON_IT, ms: Date.now() - started, name: "deadline" });
+    return { status: 200, json: completion(ON_IT), later };
+  }
+
+  const ms = Date.now() - started;
+  if (first.error) {
+    const say = toGlasses(`Sorry, EDITH couldn't answer: ${first.error.message}`, config.bridge.maxChars);
+    await log({ kind: "reply", output: say, ms, ok: false, error: first.error.message });
+    return { status: 200, json: completion(say), later: Promise.resolve() };
+  }
+
+  const full = plain(first.content);
+  let say = toGlasses(full, config.bridge.maxChars);
+  let later = Promise.resolve();
+  if (say.length < full.length && config.ntfy.topic) {
+    say = toGlasses(full, config.bridge.maxChars - 22).replace(/…$/, "") + "… (rest on your phone)";
+    later = notify(config, { message: full, title: `EDITH: ${text.slice(0, 40)}` }, fetchFn).catch(() => {});
+  }
+  await log({ kind: "reply", output: say, ms });
+  return { status: 200, json: completion(say), later };
+}
+
+export function createBridge(config = loadConfig(), fetchFn = fetch) {
+  if (!config.bridge.glassesToken) throw new Error("Set bridge.glassesToken in ~/.edith/config.json first");
+  return createServer(async (req, res) => {
+    const send = (status, obj) => {
+      res.writeHead(status, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(obj));
+    };
+    if (req.method === "GET" && req.url === "/health") return send(200, { ok: true });
+    if (req.method !== "POST") return send(405, { error: { message: "POST only" } });
+    const token = String(req.headers.authorization || "").replace(/^Bearer\s+/i, "");
+    if (!sameToken(token, config.bridge.glassesToken)) return send(401, { error: { message: "Wrong token" } });
+    let raw = "";
+    for await (const chunk of req) {
+      raw += chunk;
+      if (raw.length > 1_000_000) return send(413, { error: { message: "Too big" } });
+    }
+    let body;
+    try { body = JSON.parse(raw || "{}"); } catch { return send(400, { error: { message: "Send JSON" } }); }
+    try {
+      const { status, json } = await handleRequest({ config, body, headers: req.headers, fetchFn });
+      send(status, json);
+    } catch (err) {
+      send(200, completion(toGlasses(`Sorry, the bridge hit a problem: ${err.message}`)));
+    }
+  });
+}
+
+if (import.meta.url === `file://${process.argv[1]}`) {
+  const config = loadConfig();
+  createBridge(config).listen(config.bridge.port, config.bridge.host, () => {
+    console.log(`EDITH bridge listening on ${config.bridge.host}:${config.bridge.port} -> ${config.bridge.gatewayUrl}`);
+  });
+}

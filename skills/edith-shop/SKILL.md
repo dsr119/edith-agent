@@ -1,0 +1,31 @@
+---
+name: edith-shop
+description: Doug's bowling pro shop (Perfexxxion Pro Shop, Valley and South Side). Use for appointments, the day's schedule, open slots, ball orders and their status, work orders (drilling, plugs, resurfacing), bowler spec sheets, customer lookups and Square draft invoices. Book, change, cancel or delete any of these.
+---
+
+# EDITH shop
+
+The shop already has its own assistant, the EDITH function, which knows the
+shop database and Square and handles the details. Your job is to pass Doug's
+request to it and pass its answer back.
+
+## How
+
+Run, with Doug's words as close to verbatim as possible:
+
+```
+edith shop "<what Doug said>"
+```
+
+- Add `--location "South Side"` when Doug names the South Side shop. Valley is the default.
+- Add `--new` when Doug starts a fresh request, so a stale half-finished one is dropped.
+- If the output says EDITH is waiting for an answer, it asked a question ("Which Mike?").
+  Show the question to Doug, then run `edith shop "<his answer>"` (no `--new`).
+- Keep EDITH's answer short when you show it: the glasses fit about 400 characters of plain text.
+
+## Rules
+
+- Never change, cancel or delete anything Doug didn't ask for.
+- Deletes and cancellations: EDITH asks Doug for a spoken yes. Relay the question; never answer it yourself.
+- If the command prints `Error:`, tell Doug in one short sentence what failed. Don't retry more than once.
+- Questions like "what's on today" or "what's open Thursday" go here too.

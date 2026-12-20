@@ -1,0 +1,48 @@
+// Settings live in ~/.edith/config.json on the Mac (never in this repo, since
+// it holds passwords). EDITH_CONFIG points somewhere else, and EDITH_HOME
+// moves the whole folder (the tests use a temporary one).
+import { readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+
+export function edithHome(env = process.env) {
+  return env.EDITH_HOME || join(homedir(), ".edith");
+}
+
+const DEFAULTS = {
+  proshop: {
+    url: "https://ngghyuvykqqklztvvmld.supabase.co/functions/v1/alexa-work-order",
+    secret: "",
+    location: "Valley",
+  },
+  d1: { accountId: "", databaseId: "", apiToken: "" },
+  ntfy: { server: "https://ntfy.sh", topic: "" },
+  bridge: {
+    port: 8790,
+    host: "0.0.0.0",
+    gatewayUrl: "http://127.0.0.1:18789/v1/chat/completions",
+    gatewayToken: "",
+    glassesToken: "",
+    deadlineMs: 22000,
+    maxChars: 400,
+  },
+};
+
+export function loadConfig(env = process.env) {
+  const path = env.EDITH_CONFIG || join(edithHome(env), "config.json");
+  let file = {};
+  try {
+    file = JSON.parse(readFileSync(path, "utf8"));
+  } catch (err) {
+    if (err.code !== "ENOENT") throw new Error(`Can't read ${path}: ${err.message}`);
+  }
+  const config = {};
+  for (const [section, defaults] of Object.entries(DEFAULTS)) {
+    config[section] = { ...defaults, ...(file[section] || {}) };
+  }
+  config.home = edithHome(env);
+  config.path = path;
+  return config;
+}
+
+export const d1Ready = (config) => Boolean(config.d1.accountId && config.d1.databaseId && config.d1.apiToken);

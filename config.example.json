@@ -1,0 +1,24 @@
+{
+  "proshop": {
+    "secret": "SAME PASSWORD AS ALEXA_SHARED_SECRET IN THE SUPABASE FUNCTION",
+    "location": "Valley"
+  },
+  "d1": {
+    "accountId": "YOUR CLOUDFLARE ACCOUNT ID",
+    "databaseId": "59be7d15-a278-4b60-8694-ff7f39800945",
+    "apiToken": "CLOUDFLARE API TOKEN WITH D1 EDIT"
+  },
+  "ntfy": {
+    "server": "https://ntfy.sh",
+    "topic": "edith-PASTE-A-LONG-RANDOM-STRING"
+  },
+  "bridge": {
+    "host": "YOUR MAC'S TAILSCALE IP (100.x.y.z)",
+    "port": 8790,
+    "gatewayUrl": "http://127.0.0.1:18789/v1/chat/completions",
+    "gatewayToken": "OPENCLAW GATEWAY TOKEN",
+    "glassesToken": "A LONG RANDOM STRING (goes in the Even app as the API key)",
+    "deadlineMs": 22000,
+    "maxChars": 400
+  }
+}

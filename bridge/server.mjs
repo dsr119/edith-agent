@@ -138,6 +138,9 @@ export async function handleRequest({ config, body, headers, fetchFn = fetch }) 
   if (say.length < oneLine(full).length && config.ntfy.topic) {
     say = toGlasses(full, config.bridge.maxChars - 22).replace(/…$/, "") + "… (rest on your phone)";
     later = notify(config, { message: full, title: `EDITH: ${text.slice(0, 40)}` }, fetchFn).catch(() => {});
+  } else if (config.bridge.speakReplies !== false && config.ntfy.topic) {
+    // Read-aloud copy for AirPods; the long and late answers above already went.
+    later = notify(config, { message: oneLine(full), title: "EDITH" }, fetchFn).catch(() => {});
   }
   await log({ kind: "reply", output: say, ms });
   return { status: 200, json: completion(say), later };

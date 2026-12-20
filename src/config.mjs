@@ -25,6 +25,9 @@ const DEFAULTS = {
     glassesToken: "",
     deadlineMs: 22000,
     maxChars: 400,
+    // Also send each glasses answer to the phone, so iOS can read it out in
+    // AirPods (Settings > Notifications > Announce Notifications > ntfy).
+    speakReplies: true,
   },
 };
 

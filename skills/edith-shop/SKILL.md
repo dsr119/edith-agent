@@ -1,9 +1,11 @@
 ---
 name: edith-shop
-description: Doug's bowling pro shop (Perfexxxion Pro Shop, Valley and South Side). Use for appointments, the day's schedule, open slots, ball orders and their status, work orders (drilling, plugs, resurfacing), bowler spec sheets, customer lookups and Square draft invoices. Book, change, cancel or delete any of these.
+description: Doug's bowling pro shop (Perfexxxion Pro Shop, Valley and South Side). Use for appointments, the day's schedule, open slots, ball orders and their status, work orders (drilling, plugs, resurfacing), customer lookups and Square draft invoices. Book, change, cancel or delete any of these.
 ---
 
 # EDITH shop
+
+For a bowler's drilling spec sheet (span, holes, pitches), use the edith-spec skill instead.
 
 The shop already has its own assistant, the EDITH function, which knows the
 shop database and Square and handles the details. Your job is to pass Doug's

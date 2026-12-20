@@ -11,6 +11,9 @@
 //   edith project add "SSD swap" [--status todo] [--due ...]
 //   edith project move "SSD swap" doing
 //   edith notify "Mike's ball is drilled" [--title "Shop"] [--priority high]
+//   edith spec "Joe Sutton"            (a bowler's current spec sheet, read-only)
+//   edith briefing [--no-send]          (today at both shops + to-dos; sends it to the phone)
+//   edith text "Mike" "Your ball is ready" [--yes]   (without --yes: shows who and what, sends nothing)
 //   edith log [--limit 20] [--errors] [--since 2026-12-20]
 //   edith check
 import { parseArgs } from "node:util";
@@ -20,6 +23,9 @@ import { askShop } from "../src/shop.mjs";
 import { addProject, addTodo, listProjects, listTodos, moveProject, removeTodo, speakProjects, speakTodos, updateTodo } from "../src/todo.mjs";
 import { notify } from "../src/notify.mjs";
 import { query } from "../src/d1.mjs";
+import { lookupSpec } from "../src/spec.mjs";
+import { sendBriefing } from "../src/briefing.mjs";
+import { text as sendText } from "../src/imessage.mjs";
 
 const OPTIONS = {
   location: { type: "string" },
@@ -39,6 +45,8 @@ const OPTIONS = {
   limit: { type: "string" },
   errors: { type: "boolean" },
   since: { type: "string" },
+  "no-send": { type: "boolean" },
+  yes: { type: "boolean" },
 };
 
 export async function run(argv, { config = loadConfig(), fetchFn = fetch, out = console.log } = {}) {
@@ -69,6 +77,12 @@ async function dispatch(cmd, sub, rest, o, config, fetchFn) {
       const r = await askShop(config, { text, session: o.session, location: o.location, fresh: o.new }, fetchFn);
       return r.done ? r.say : `${r.say}\n(EDITH is waiting for an answer: run edith shop again with Doug's reply.)`;
     }
+    case "text":
+      return sendText(sub, rest.join(" "), { yes: o.yes });
+    case "briefing":
+      return sendBriefing(config, { send: !o["no-send"], fetchFn });
+    case "spec":
+      return lookupSpec(config, [sub, ...rest].filter(Boolean).join(" "), fetchFn);
     case "todo":
       return todo(sub, rest, o, config, fetchFn);
     case "project":
@@ -84,9 +98,9 @@ async function dispatch(cmd, sub, rest, o, config, fetchFn) {
       return check(config, fetchFn);
     case undefined:
     case "help":
-      return "Commands: shop, todo, project, notify, log, check. See the top of bin/edith.mjs.";
+      return "Commands: shop, spec, briefing, text, todo, project, notify, log, check. See the top of bin/edith.mjs.";
     default:
-      throw new Error(`Unknown command "${cmd}". Try: shop, todo, project, notify, log, check`);
+      throw new Error(`Unknown command "${cmd}". Try: shop, spec, briefing, text, todo, project, notify, log, check`);
   }
 }
 

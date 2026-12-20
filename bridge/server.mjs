@@ -19,6 +19,7 @@ import { loadConfig } from "../src/config.mjs";
 import { audit, newRequestId } from "../src/audit.mjs";
 import { oneLine, plain, toGlasses } from "../src/display.mjs";
 import { notify } from "../src/notify.mjs";
+import { handleApp } from "../src/app-api.mjs";
 
 const ON_IT = "On it. I'll send the answer to your phone.";
 
@@ -147,14 +148,33 @@ export function createBridge(config = loadConfig(), fetchFn = fetch) {
       const auth = req.headers.authorization ? (authed() ? "token ok" : "wrong token") : "no token";
       console.log(`${new Date().toISOString()} ${req.socket.remoteAddress} ${req.method} ${req.url} ${auth} -> ${res.statusCode} (${Date.now() - t0}ms)`);
     });
+    // The glasses app runs in the Even app's web view, a different origin:
+    // it needs CORS, and its Authorization header makes the browser ask first.
+    const CORS = {
+      "Access-Control-Allow-Origin": "*",
+      "Access-Control-Allow-Headers": "Authorization, Content-Type",
+      "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+      "Access-Control-Max-Age": "600",
+    };
     const send = (status, obj) => {
-      res.writeHead(status, { "Content-Type": "application/json" });
+      res.writeHead(status, { "Content-Type": "application/json", ...CORS });
       res.end(JSON.stringify(obj));
     };
+    if (req.method === "OPTIONS") { res.writeHead(204, CORS); return res.end(); }
     if (req.method === "GET" && req.url === "/health") return send(200, { ok: true });
     if (!authed()) return send(401, { error: { message: "Wrong token" } });
-    // The Even app's "verify" step: it lists models, then GETs the endpoint.
     const path = String(req.url || "").split("?")[0].replace(/\/+$/, "");
+    if (path.startsWith("/app/")) {
+      let appBody = null;
+      if (req.method === "POST") {
+        let raw = "";
+        for await (const chunk of req) { raw += chunk; if (raw.length > 100_000) return send(413, { error: "Too big" }); }
+        try { appBody = JSON.parse(raw || "{}"); } catch { return send(400, { error: "Send JSON" }); }
+      }
+      const r = await handleApp({ config, method: req.method, path, body: appBody, fetchFn });
+      return send(r.status, r.json);
+    }
+    // The Even app's "verify" step: it lists models, then GETs the endpoint.
     if (req.method === "GET" && path.endsWith("/models")) {
       return send(200, { object: "list", data: [{ id: "edith", object: "model", created: 0, owned_by: "edith" }] });
     }

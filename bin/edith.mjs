@@ -12,6 +12,7 @@
 //   edith project move "SSD swap" doing
 //   edith notify "Mike's ball is drilled" [--title "Shop"] [--priority high]
 //   edith spec "Joe Sutton"            (a bowler's current spec sheet, read-only)
+//   edith show todos | dash | appts | tickets | spec "Joe Sutton"   (switch the open EDITH glasses app)
 //   edith briefing [--no-send]          (today at both shops + to-dos; sends it to the phone)
 //   edith text "Mike" "Your ball is ready" [--yes]   (without --yes: shows who and what, sends nothing)
 //   edith log [--limit 20] [--errors] [--since 2026-12-20]
@@ -26,6 +27,7 @@ import { query } from "../src/d1.mjs";
 import { lookupSpec } from "../src/spec.mjs";
 import { sendBriefing } from "../src/briefing.mjs";
 import { text as sendText } from "../src/imessage.mjs";
+import { setScreen } from "../src/screen.mjs";
 
 const OPTIONS = {
   location: { type: "string" },
@@ -81,6 +83,8 @@ async function dispatch(cmd, sub, rest, o, config, fetchFn) {
       return sendText(sub, rest.join(" "), { yes: o.yes });
     case "briefing":
       return sendBriefing(config, { send: !o["no-send"], fetchFn });
+    case "show":
+      return setScreen(config, sub, rest.join(" ") || null);
     case "spec":
       return lookupSpec(config, [sub, ...rest].filter(Boolean).join(" "), fetchFn);
     case "todo":
@@ -98,9 +102,9 @@ async function dispatch(cmd, sub, rest, o, config, fetchFn) {
       return check(config, fetchFn);
     case undefined:
     case "help":
-      return "Commands: shop, spec, briefing, text, todo, project, notify, log, check. See the top of bin/edith.mjs.";
+      return "Commands: shop, spec, show, briefing, text, todo, project, notify, log, check. See the top of bin/edith.mjs.";
     default:
-      throw new Error(`Unknown command "${cmd}". Try: shop, spec, briefing, text, todo, project, notify, log, check`);
+      throw new Error(`Unknown command "${cmd}". Try: shop, spec, show, briefing, text, todo, project, notify, log, check`);
   }
 }
 

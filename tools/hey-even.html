@@ -1,0 +1,139 @@
+<!doctype html>
+<!-- "Hey Even" without the glasses. Open this file in Chrome or Edge on a
+     computer that has Tailscale on. It records you, the Mac turns that into
+     words (Whisper, /app/listen), and the words go to the same address the
+     Even app uses (/v1/chat/completions). Only the listening differs from the
+     real thing: on the glasses, the Even app does that part. -->
+<html lang="en"><head><meta charset="utf-8"><title>Hey Even test</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+  body { margin: 0; background: #14171a; color: #dfe5e1; font: 16px/1.5 system-ui, "Segoe UI", sans-serif; }
+  main { max-width: 640px; margin: 0 auto; padding: 28px 16px; }
+  h1 { font-size: 20px; margin: 0 0 16px; }
+  #hud { background: #000; color: #35ff6b; border-radius: 10px; min-height: 270px; padding: 18px 20px; box-sizing: border-box; font-size: 21px; line-height: 1.4; white-space: pre-wrap; overflow-wrap: anywhere; }
+  #hud .you { color: #1f9e45; margin-bottom: 12px; }
+  #talk { width: 100%; margin: 14px 0 6px; padding: 24px; font: inherit; font-size: 20px; font-weight: 600; color: #06210e; background: #35ff6b; border: 0; border-radius: 10px; cursor: pointer; user-select: none; touch-action: none; }
+  #talk.on { background: #ffcf4a; }
+  #talk:disabled { background: #38433c; color: #a9b5ad; cursor: default; }
+  :focus-visible { outline: 3px solid #fff; outline-offset: 2px; }
+  #note { color: #a3afa8; min-height: 1.5em; margin: 0 0 18px; }
+  form { display: flex; gap: 8px; margin-bottom: 14px; }
+  input[type=text], input[type=password] { flex: 1; min-width: 0; font: inherit; padding: 10px 12px; color: inherit; background: #1f2427; border: 1px solid #47524c; border-radius: 8px; }
+  form button { font: inherit; padding: 10px 16px; color: inherit; background: #2c3531; border: 1px solid #47524c; border-radius: 8px; cursor: pointer; }
+</style></head><body><main>
+<h1>Talk to EDITH, like "Hey Even"</h1>
+<form id="codeForm"><input id="code" type="password" autocomplete="off" aria-label="Glasses code" placeholder="Paste your glasses code"><button>Connect</button></form>
+<div id="hud" aria-live="polite">Paste your glasses code above and press Connect.</div>
+<button id="talk" disabled>Hold to talk</button>
+<p id="note"></p>
+<form id="typeForm"><input id="typed" type="text" autocomplete="off" aria-label="Type a question" placeholder="Or type a question"><button>Ask</button></form>
+<script>
+const MAC = new URLSearchParams(location.search).get("mac") || "http://100.125.75.56:8790";
+const $ = (id) => document.getElementById(id);
+const hud = $("hud"), talk = $("talk"), note = $("note");
+let code = localStorage.getItem("glassesCode") || "", ready = false, held = false, rec = null, busy = false;
+
+function screen(you, say) {
+  hud.textContent = "";
+  if (you) { const d = document.createElement("div"); d.className = "you"; d.textContent = you; hud.append(d); }
+  hud.append(say);
+}
+function label() {
+  talk.disabled = !ready || busy;
+  talk.classList.toggle("on", held && !!rec);
+  talk.textContent = busy ? "Working…" : held && rec ? "Listening… let go when you're done" : "Hold to talk";
+}
+async function call(path, body, ms) {
+  let res;
+  try {
+    res = await fetch(MAC + path, { method: body ? "POST" : "GET", signal: AbortSignal.timeout(ms),
+      headers: { Authorization: "Bearer " + code, ...(body && { "Content-Type": "application/json" }) }, body: body && JSON.stringify(body) });
+  } catch { throw new Error("Can't reach the Mac. Check that Tailscale is on here, and that the Mac is on and logged in."); }
+  const out = await res.json().catch(() => ({}));
+  if (res.status === 401) throw new Error("That glasses code is wrong. Paste it again above.");
+  if (!res.ok) throw new Error((out.error && (out.error.message || out.error)) || "The Mac said " + res.status);
+  return out;
+}
+async function connect() {
+  ready = false; label(); screen("", "Connecting to the Mac…");
+  try {
+    await call("/v1/models", null, 8000);
+    localStorage.setItem("glassesCode", code);
+    ready = true; screen("", "Connected. Hold the button, ask your question, then let go.");
+    note.textContent = "You can hold the space bar instead. This is the real EDITH, so what you ask for really happens.";
+  } catch (e) { screen("", e.message); }
+  label();
+}
+async function ask(text) {
+  const t = performance.now();
+  screen(text, "…");
+  // Exactly what the Even app sends.
+  const out = await call("/v1/chat/completions", { model: "openclaw", messages: [{ role: "user", content: text }] }, 40000);
+  screen(text, out.choices[0].message.content);
+  return "Answered in " + ((performance.now() - t) / 1000).toFixed(1) + " s.";
+}
+async function work(job) {
+  if (busy || !ready) return;
+  busy = true; label();
+  try { note.textContent = await job(); } catch (e) { screen("", e.message); note.textContent = ""; }
+  busy = false; label();
+}
+// The browser asks about the mic each time a file opens it, so it is opened
+// once and kept until the page closes. Sound is only kept while you hold.
+let mic = null, asking = false;
+async function openMic() {
+  if (mic && mic.stream.getAudioTracks()[0].readyState === "live") { await mic.ctx.resume(); return; }
+  const stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1 } });
+  const ctx = new AudioContext(), src = ctx.createMediaStreamSource(stream), node = ctx.createScriptProcessor(4096, 1, 1);
+  node.onaudioprocess = (e) => { if (rec) rec.push(e.inputBuffer.getChannelData(0).slice()); };
+  src.connect(node); node.connect(ctx.destination);
+  if (mic) mic.ctx.close();
+  mic = { stream, ctx, src, node };
+}
+async function start() {
+  if (busy || held || asking || !ready) return;
+  held = asking = true;
+  try { await openMic(); }
+  catch (e) { held = false; screen("", "No mic: allow the microphone for this page, then try again. (" + e.message + ")"); return; }
+  finally { asking = false; }
+  // Let go while the browser was still asking for the mic: nothing was said yet.
+  if (!held) { note.textContent = "The mic is on now. Hold the button again and talk."; return; }
+  rec = []; screen("", "Listening…"); label();
+}
+function stop() {
+  if (!held) return;
+  held = false;
+  if (!rec) return;
+  const chunks = rec, rate = mic.ctx.sampleRate; rec = null;
+  work(async () => {
+    screen("", "Hearing that…");
+    const t = performance.now();
+    const { heard } = await call("/app/listen", { audio: pcm16k(chunks, rate) }, 30000);
+    if (!heard) { screen("", "I didn't hear any words. Hold the button the whole time you talk."); return ""; }
+    const s = ((performance.now() - t) / 1000).toFixed(1);
+    return "Heard in " + s + " s. " + await ask(heard);
+  });
+}
+// The mic's own rate down to 16 kHz 16-bit, averaging each stretch.
+function pcm16k(chunks, rate) {
+  const all = new Float32Array(chunks.reduce((n, c) => n + c.length, 0));
+  let k = 0; for (const c of chunks) { all.set(c, k); k += c.length; }
+  const step = rate / 16000, out = new Int16Array(Math.min(Math.floor(all.length / step), 16000 * 40));
+  for (let i = 0; i < out.length; i++) {
+    const a = Math.floor(i * step), b = Math.max(a + 1, Math.floor((i + 1) * step));
+    let sum = 0; for (let j = a; j < b; j++) sum += all[j];
+    out[i] = Math.max(-1, Math.min(1, sum / (b - a))) * 32767;
+  }
+  const bytes = new Uint8Array(out.buffer); let bin = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(bin);
+}
+$("codeForm").onsubmit = (e) => { e.preventDefault(); code = $("code").value.replace(/\s/g, "") || code; $("code").value = ""; $("code").placeholder = "Glasses code saved. Paste here to change it"; connect(); };
+$("typeForm").onsubmit = (e) => { e.preventDefault(); const q = $("typed").value.trim(); if (q && ready && !busy) { $("typed").value = ""; work(() => ask(q)); } };
+talk.addEventListener("pointerdown", start);
+addEventListener("pointerup", stop); addEventListener("pointercancel", stop); addEventListener("blur", stop);
+const typing = (e) => e.target.tagName === "INPUT" || (e.target.tagName === "BUTTON" && e.target !== talk);
+addEventListener("keydown", (e) => { if (e.code === "Space" && !typing(e)) { e.preventDefault(); if (!e.repeat) start(); } });
+addEventListener("keyup", (e) => { if (e.code === "Space" && !typing(e)) { e.preventDefault(); stop(); } });
+if (code) { $("code").placeholder = "Glasses code saved. Paste here to change it"; connect(); }
+</script></main></body></html>

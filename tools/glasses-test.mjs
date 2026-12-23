@@ -9,13 +9,14 @@
 import { parseArgs } from "node:util";
 import { loadConfig } from "../src/config.mjs";
 import { GLASSES_MAX } from "../src/display.mjs";
+import { bridgeUrl } from "./mic-test.mjs";
 
 const { values: o, positionals } = parseArgs({
   options: { url: { type: "string" }, token: { type: "string" }, agent: { type: "string" } },
   allowPositionals: true,
 });
 const config = loadConfig();
-const url = o.url || `http://127.0.0.1:${config.bridge.port}/`;
+const url = o.url || `${bridgeUrl(config)}/`;
 const token = o.token || config.bridge.glassesToken;
 const text = positionals.join(" ") || "What time is it?";
 

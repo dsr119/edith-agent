@@ -10,7 +10,8 @@
   "scripts": {
     "test": "node --test \"test/*.test.mjs\"",
     "bridge": "node bridge/server.mjs",
-    "glasses-test": "node tools/glasses-test.mjs"
+    "glasses-test": "node tools/glasses-test.mjs",
+    "mic-test": "node tools/mic-test.mjs"
   },
   "engines": {
     "node": ">=20"

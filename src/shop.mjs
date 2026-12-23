@@ -55,5 +55,5 @@ export async function askShop(config, { text, session = "main", location, fresh 
   if (!res.ok) throw new Error(out.error || `ProShop said ${res.status}`);
   if (out.done) clearSession(config, session);
   else if (out.state) saveState(config, session, out.state, now);
-  return { say: out.say || (out.done ? "Done." : "Go on?"), done: Boolean(out.done), trace: out.trace };
+  return { say: out.say || (out.done ? "The shop gave no details, so nothing is confirmed." : "Go on?"), done: Boolean(out.done), trace: out.trace };
 }

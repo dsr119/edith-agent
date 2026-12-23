@@ -128,3 +128,17 @@ test("check reports what's missing", async () => {
   assert.match(r.text, /ntfy topic: MISSING/);
   assert.match(r.text, /D1: ok \(0 to-dos, 0 log rows\)/);
 });
+
+test("prices survive: words on stdin arrive whole, and a gap the shell left is refused", async () => {
+  const config = testConfig();
+  const w = fakeWorld();
+  const lines = [];
+  const code = await run(["todo", "add", "-"], { config, fetchFn: w.fetchFn, out: (s) => lines.push(s), stdin: () => "Bill Mike $35 drill, $5 grips\n" });
+  assert.equal(code, 0);
+  assert.equal(lines[0], "Added #1: Bill Mike $35 drill, $5 grips");
+  for (const eaten of [" drill,  pair of grips", "a standard  drilling", "the ball was , I think"]) {
+    const r = await cli(config, w, "shop", eaten);
+    assert.equal(r.code, 1);
+    assert.match(r.text, /Nothing was done/);
+  }
+});

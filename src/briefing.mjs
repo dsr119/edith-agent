@@ -1,7 +1,7 @@
 // The morning briefing: today at both shops, then the to-dos that matter
 // today (overdue, due today, starred). launchd runs `edith briefing` at 7:30
 // (tools/com.edith.briefing.plist); "Hey Even, brief me" runs it too.
-import { askShop } from "./shop.mjs";
+import { appointmentsOn, scheduleLines } from "./schedule.mjs";
 import { listTodos } from "./todo.mjs";
 import { notify } from "./notify.mjs";
 
@@ -22,24 +22,14 @@ export function todoLines(todos, today) {
   return out;
 }
 
-async function shopToday(config, location, fetchFn) {
-  try {
-    const r = await askShop(config, { text: "What appointments are on today? Just list them, don't change anything.", location, session: `briefing-${location}`, fresh: true }, fetchFn);
-    return `${location}: ${r.say.trim()}`;
-  } catch (err) {
-    return `${location}: couldn't check (${err.message}).`;
-  }
-}
-
 export async function buildBriefing(config, { now = new Date(), fetchFn = fetch } = {}) {
   const today = nyDate(now);
   const day = now.toLocaleDateString("en-US", { timeZone: "America/New_York", weekday: "long", month: "long", day: "numeric" });
-  const [valley, south, todos] = await Promise.all([
-    shopToday(config, "Valley", fetchFn),
-    shopToday(config, "South Side", fetchFn),
+  const [shops, todos] = await Promise.all([
+    appointmentsOn(config, today, fetchFn).then(scheduleLines, (err) => [`Shops: couldn't check (${err.message}).`]),
     listTodos(config, { limit: 200 }, fetchFn).catch((err) => ({ error: err })),
   ]);
-  const lines = [`Good morning. It's ${day}.`, valley, south];
+  const lines = [`Good morning. It's ${day}.`, ...shops];
   lines.push(...(todos.error ? [`To-dos: couldn't check (${todos.error.message}).`] : todoLines(todos, today)));
   return lines.join("\n");
 }

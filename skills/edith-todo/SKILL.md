@@ -21,6 +21,14 @@ edith project add "<name>" [--status backlog|todo|doing|done] [--due YYYY-MM-DD]
 edith project move "<name or #id>" <backlog|todo|doing|done>
 ```
 
+If the words have a `$` in them, put `-` in their place and give them on stdin, or the shell deletes the amount:
+
+```
+edith todo add - <<'SAID'
+<the words>
+SAID
+```
+
 - Tags are how Doug groups things (for example `iu19` for work). Use the tags he already uses; `edith todo list --all` shows them.
 - "Important" or "star it" means `--important`. Starred items list first.
 - A to-do that belongs to a project is one of its subtasks: add it with `--project`.

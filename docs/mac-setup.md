@@ -194,7 +194,7 @@ sed "s#__REPO__#$HOME/edith-agent#; s#__HOME__#$HOME#; s#__NODEBIN__#$(dirname $
 launchctl load ~/Library/LaunchAgents/com.edith.update.plist
 ```
 
-**Morning briefing at 7:30.** `edith briefing` asks both shops for today's appointments, adds overdue, due-today and starred to-dos, and sends it to your phone (and the G2, through ntfy). "Hey Even, brief me" gives the same thing on the glasses. Try it without sending: `edith briefing --no-send`.
+**Morning briefing at 7:30.** `edith briefing` reads today's appointments at both shops, adds overdue, due-today and starred to-dos, and sends it to your phone (and the G2, through ntfy). "Hey Even, brief me" gives the same thing on the glasses. Try it without sending: `edith briefing --no-send`.
 
 ```bash
 sed "s#__NODE__#$(which node)#; s#__REPO__#$HOME/edith-agent#; s#__HOME__#$HOME#" \
@@ -205,6 +205,25 @@ launchctl load ~/Library/LaunchAgents/com.edith.briefing.plist
 **Spec sheets.** `edith spec "Joe Sutton"` reads a bowler's current sheet from ProshopSpeccy (read-only). "Hey Even, pull up Joe Sutton's specs."
 
 **Texts (iMessage).** Sign in to Messages on the Mac with your Apple ID first. `edith text "Mike" "Your ball is ready"` only shows who and what; it sends with `--yes`, which EDITH runs only after you say yes to the read-back. The first time, macOS asks whether Terminal or node may control **Messages** and **Contacts**: click **OK**/**Allow** (or System Settings → Privacy & Security → Automation).
+
+### Hold-to-talk in the glasses app (speech on the Mac)
+
+The Pro Shop glasses app sends what you say to the bridge, whisper.cpp turns
+it into words here, and OpenClaw answers.
+
+```
+brew install whisper-cpp
+mkdir -p ~/.edith/models
+curl -L -o ~/.edith/models/ggml-small.en.bin https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.en.bin
+```
+
+Then in `~/.edith/config.json` add
+`"whisper": { "model": "/Users/dougsmith/.edith/models/ggml-small.en.bin" }`
+and restart the bridge.
+
+**Try it with the Mac's mic:** `cd ~/edith-agent && npm run mic-test` opens a page in
+Safari. Hold the button (or the space bar), talk, let go. Allow the microphone
+the first time. Ctrl-C in Terminal stops it.
 
 ## If something's off
 

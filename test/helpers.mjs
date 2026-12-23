@@ -13,9 +13,10 @@ export function testConfig(overrides = {}) {
     home,
     path: join(home, "config.json"),
     proshop: { url: "https://shop.test/fn", secret: "shop-pass", location: "Valley" },
+    shopDb: { url: "https://shopdb.test" },
     d1: { accountId: "acct", databaseId: "db", apiToken: "cf-token" },
     ntfy: { server: "https://ntfy.test", topic: "edith-topic" },
-    bridge: { port: 0, host: "127.0.0.1", gatewayUrl: "https://gateway.test/v1/chat/completions", gatewayToken: "gw", glassesToken: "glasses", deadlineMs: 200, maxChars: 400 },
+    bridge: { port: 0, host: "127.0.0.1", gatewayUrl: "https://gateway.test/v1/chat/completions", gatewayToken: "gw", glassesToken: "glasses", deadlineMs: 200, giveUpMs: 5000, maxChars: 400 },
   };
   for (const [k, v] of Object.entries(overrides)) base[k] = typeof v === "object" && !Array.isArray(v) ? { ...base[k], ...v } : v;
   return base;
@@ -23,7 +24,7 @@ export function testConfig(overrides = {}) {
 
 const json = (status, obj) => new Response(JSON.stringify(obj), { status, headers: { "Content-Type": "application/json" } });
 
-// routes: { shop(body, headers), gateway(body, headers), ntfy(body, headers, url) } -> Response | object
+// routes: { shop(body, headers), shopDb(body, headers, url), gateway(body, headers), ntfy(body, headers, url) } -> Response | object
 export function fakeWorld(routes = {}) {
   const db = new DatabaseSync(":memory:");
   db.exec(SCHEMA);
@@ -48,6 +49,7 @@ export function fakeWorld(routes = {}) {
       }
     }
     const route = u.startsWith("https://shop.test") ? routes.shop
+      : u.startsWith("https://shopdb.test") ? routes.shopDb
       : u.startsWith("https://gateway.test") ? routes.gateway
       : u.startsWith("https://ntfy.test") ? routes.ntfy
       : null;

@@ -3,6 +3,8 @@
 //
 //   GET  /app/todos         open to-dos, plus ones finished today
 //   POST /app/todos/done    { id, done } ticks one off (or back on)
+//   POST /app/listen        { audio } 16 kHz mono 16-bit PCM, base64 -> { heard }
+//   POST /app/ask           { text, location } -> { say, done }, from OpenClaw
 //   GET  /app/screen        the screen EDITH asked for in the last minute
 //
 // The app runs in the Even app's web view, so answers carry CORS headers
@@ -11,6 +13,7 @@ import { audit } from "./audit.mjs";
 import { query } from "./d1.mjs";
 import { updateTodo } from "./todo.mjs";
 import { currentScreen } from "./screen.mjs";
+import { transcribe } from "./listen.mjs";
 
 const nyDate = (now = new Date()) => now.toLocaleDateString("en-CA", { timeZone: "America/New_York" });
 
@@ -37,7 +40,7 @@ export async function appTodos(config, fetchFn = fetch, now = new Date()) {
 }
 
 // Returns { status, json } for an /app path, or null for anything else.
-export async function handleApp({ config, method, path, body, fetchFn = fetch }) {
+export async function handleApp({ config, method, path, body, fetchFn = fetch, askAgent, listen = transcribe }) {
   if (!path.startsWith("/app/")) return null;
   const started = Date.now();
   try {
@@ -56,9 +59,24 @@ export async function handleApp({ config, method, path, body, fetchFn = fetch })
         input: { id }, output: `#${row.id}: ${row.title}`, ms: Date.now() - started }, fetchFn);
       return { status: 200, json: { ok: true, todo: { id: Number(row.id), title: row.title, done: Boolean(Number(row.done)) } } };
     }
+    if (method === "POST" && path === "/app/listen") {
+      if (typeof body?.audio !== "string" || !body.audio) return { status: 400, json: { error: "Send { audio }" } };
+      return { status: 200, json: { heard: await listen(config, Buffer.from(body.audio, "base64")) } };
+    }
+    if (method === "POST" && path === "/app/ask") {
+      const text = String(body?.text || "").trim();
+      if (!text) return { status: 400, json: { error: "Send { text }" } };
+      const messages = [{ role: "user", content: text }];
+      if (["Valley", "South Side"].includes(body.location)) {
+        messages.unshift({ role: "system", content: `For shop requests that don't name a house, use ${body.location}.` });
+      }
+      const say = await askAgent(messages);
+      // A reply that ends in a question is waiting for an answer.
+      return { status: 200, json: { say, done: !/\?\s*$/.test(say) } };
+    }
     return { status: 404, json: { error: "No such app endpoint" } };
   } catch (err) {
-    await audit(config, { source: "todo-app", kind: "error", name: `${method} ${path}`, input: body ?? null,
+    await audit(config, { source: "todo-app", kind: "error", name: `${method} ${path}`, input: body?.audio ? { audio: `${body.audio.length} characters` } : body ?? null,
       ok: false, error: err.message, ms: Date.now() - started }, fetchFn).catch(() => {});
     return { status: /^No to-do/.test(err.message) ? 404 : 502, json: { error: err.message } };
   }

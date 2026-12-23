@@ -30,6 +30,8 @@ export const GLASSES_STYLE =
   "Reply in one or two short spoken-style sentences, under 400 characters. " +
   "No markdown, no headings, no bullet or numbered lists, no links, no emoji. " +
   "When there are several items, put them in one sentence separated by commas or semicolons. " +
+  "If you need to ask Doug something, the question is your reply; never use a tool that waits for his answer, because the glasses can't show it. " +
+  "Pass on only what Doug said: never answer a question for him or add a price, name or yes he didn't give. " +
   "Don't apologise for or mention earlier answers; just answer the question.";
 
 function sameToken(given, expected) {
@@ -77,7 +79,9 @@ async function askGateway(config, body, headers, requestId, fetchFn) {
       user: body.user || glassesSession(),
       stream: false,
     }),
-  });
+    // Without this a stuck OpenClaw says nothing: no late answer, no error.
+    signal: AbortSignal.timeout(config.bridge.giveUpMs),
+  }).catch((err) => { throw err.name === "TimeoutError" ? new Error("EDITH got stuck on that one. Ask again.") : err; });
   const out = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(out?.error?.message || out?.error || `OpenClaw said ${res.status}`);
   const content = out?.choices?.[0]?.message?.content;
@@ -87,11 +91,11 @@ async function askGateway(config, body, headers, requestId, fetchFn) {
 
 // Handles one glasses request; returns { status, json }. Work that outlives
 // the deadline keeps running; `later` resolves when it is fully finished.
-export async function handleRequest({ config, body, headers, fetchFn = fetch }) {
+export async function handleRequest({ config, body, headers, fetchFn = fetch, source = "glasses" }) {
   const requestId = newRequestId();
   const text = lastUserText(body);
   const started = Date.now();
-  const log = (entry) => audit(config, { requestId, source: "glasses", agent: "openclaw", ...entry }, fetchFn);
+  const log = (entry) => audit(config, { requestId, source, agent: "openclaw", ...entry }, fetchFn);
   await log({ kind: "request", input: text });
 
   let timer;
@@ -168,10 +172,16 @@ export function createBridge(config = loadConfig(), fetchFn = fetch) {
       let appBody = null;
       if (req.method === "POST") {
         let raw = "";
-        for await (const chunk of req) { raw += chunk; if (raw.length > 100_000) return send(413, { error: "Too big" }); }
+        for await (const chunk of req) { raw += chunk; if (raw.length > 2_000_000) return send(413, { error: "Too big" }); }
         try { appBody = JSON.parse(raw || "{}"); } catch { return send(400, { error: "Send JSON" }); }
       }
-      const r = await handleApp({ config, method: req.method, path, body: appBody, fetchFn });
+      const r = await handleApp({ config, method: req.method, path, body: appBody, fetchFn,
+        // Hold-to-talk in the app gets the same agent and the same daily
+        // conversation as "Hey Even".
+        askAgent: async (messages) => {
+          const out = await handleRequest({ config, body: { model: "openclaw", messages }, headers: {}, fetchFn, source: "glasses-app" });
+          return out.json.choices[0].message.content;
+        } });
       return send(r.status, r.json);
     }
     // The Even app's "verify" step: it lists models, then GETs the endpoint.

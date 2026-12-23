@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Checks the inboxes (edith mail check) every 5 minutes, read-only. Install (docs/mac-setup.md):
+    sed "s#__NODE__#$(which node)#; s#__REPO__#$HOME/edith-agent#; s#__HOME__#$HOME#" \
+      tools/com.edith.mail.plist > ~/Library/LaunchAgents/com.edith.mail.plist
+    launchctl load ~/Library/LaunchAgents/com.edith.mail.plist
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.edith.mail</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>__NODE__</string>
+    <string>__REPO__/bin/edith.mjs</string>
+    <string>mail</string>
+    <string>check</string>
+  </array>
+  <key>StartInterval</key><integer>300</integer>
+  <key>StandardOutPath</key><string>__HOME__/.edith/mail.log</string>
+  <key>StandardErrorPath</key><string>__HOME__/.edith/mail.log</string>
+</dict>
+</plist>

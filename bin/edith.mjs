@@ -18,9 +18,13 @@
 //   edith shop - <<'SAID'               (any words given as "-" are read from stdin, so the
 //   $35 drill                           shell can't touch $ or quotes in them)
 //   SAID
+//   edith mail [--hours 24] [--all]     (new email in every account, sorted; read-only)
+//   edith mail read 12 | check | accounts | add <address> [--host ...] | remove <address>
 //   edith log [--limit 20] [--errors] [--since 2026-12-20]
 //   edith check
 import { readFileSync } from "node:fs";
+import { createInterface } from "node:readline/promises";
+import { Writable } from "node:stream";
 import { parseArgs } from "node:util";
 import { loadConfig, d1Ready } from "../src/config.mjs";
 import { audit, recent } from "../src/audit.mjs";
@@ -32,6 +36,7 @@ import { lookupSpec } from "../src/spec.mjs";
 import { sendBriefing } from "../src/briefing.mjs";
 import { text as sendText } from "../src/imessage.mjs";
 import { setScreen } from "../src/screen.mjs";
+import { addAccount, checkMail, readMail, recentMail, removeAccount, speakMail } from "../src/mail.mjs";
 
 const OPTIONS = {
   location: { type: "string" },
@@ -53,6 +58,8 @@ const OPTIONS = {
   since: { type: "string" },
   "no-send": { type: "boolean" },
   yes: { type: "boolean" },
+  host: { type: "string" },
+  hours: { type: "string" },
 };
 
 const readStdin = () => readFileSync(0, "utf8");
@@ -65,7 +72,7 @@ export async function run(argv, { config = loadConfig(), fetchFn = fetch, out = 
   const { values: o, positionals: typed } = parseArgs({ args: argv, options: OPTIONS, allowPositionals: true });
   const p = typed.map((a) => (a === "-" ? stdin().trim() : a));
   const [cmd, sub, ...rest] = p;
-  const name = [cmd, cmd === "todo" || cmd === "project" ? sub : null].filter(Boolean).join(" ");
+  const name = [cmd, ["todo", "project", "mail"].includes(cmd) ? sub : null].filter(Boolean).join(" ");
   const started = Date.now();
   const input = { args: p.slice(1), options: o };
   let output;
@@ -74,6 +81,7 @@ export async function run(argv, { config = loadConfig(), fetchFn = fetch, out = 
       throw new Error("Some words went missing on the way in (probably a $ amount). Nothing was done. Run it again with - and the words on stdin: <<'SAID'");
     }
     output = await dispatch(cmd, sub, rest, o, config, fetchFn);
+    if (output === null) return 0; // a timer run with nothing to say
     out(output);
     if (cmd !== "log" && cmd !== "check" && cmd !== "help" && cmd) {
       await audit(config, { requestId: process.env.EDITH_REQUEST_ID, source: "openclaw", kind: "tool", name, input, output, ms: Date.now() - started }, fetchFn);
@@ -95,6 +103,8 @@ async function dispatch(cmd, sub, rest, o, config, fetchFn) {
     }
     case "text":
       return sendText(sub, rest.join(" "), { yes: o.yes });
+    case "mail":
+      return mail(sub, rest, o, config, fetchFn);
     case "briefing":
       return sendBriefing(config, { send: !o["no-send"], fetchFn });
     case "show":
@@ -116,9 +126,9 @@ async function dispatch(cmd, sub, rest, o, config, fetchFn) {
       return check(config, fetchFn);
     case undefined:
     case "help":
-      return "Commands: shop, spec, show, briefing, text, todo, project, notify, log, check. See the top of bin/edith.mjs.";
+      return "Commands: shop, spec, show, briefing, mail, text, todo, project, notify, log, check. See the top of bin/edith.mjs.";
     default:
-      throw new Error(`Unknown command "${cmd}". Try: shop, spec, show, briefing, text, todo, project, notify, log, check`);
+      throw new Error(`Unknown command "${cmd}". Try: shop, spec, show, briefing, mail, text, todo, project, notify, log, check`);
   }
 }
 
@@ -147,6 +157,42 @@ async function todo(sub, rest, o, config, fetchFn) {
     default:
       throw new Error(`Unknown todo command "${sub}". Try: list, add, done, undo, edit, delete`);
   }
+}
+
+async function mail(sub, rest, o, config, fetchFn) {
+  switch (sub) {
+    case undefined: {
+      const r = await checkMail(config, { fetchFn });
+      const hours = Number(o.hours) || 24;
+      const said = speakMail(recentMail(config, { hours, all: o.all }), { hours });
+      return r?.problems.length ? `${said}\nCouldn't check: ${r.problems.join("; ")}` : said;
+    }
+    case "check": {
+      const r = await checkMail(config, { fetchFn });
+      if (!r || (!r.added.length && !r.problems.length)) return null;
+      return [...r.added.map((i) => `#${i.n} ${i.level} ${i.from}: ${i.summary}`), ...r.problems.map((p) => `PROBLEM ${p}`)].join("\n");
+    }
+    case "read":
+      return readMail(config, rest[0]);
+    case "accounts":
+      return config.mail.accounts.map((a) => a.user).join("\n") || "No email accounts yet.";
+    case "add":
+      return addAccount(config, rest[0], { host: o.host, password: await askHidden(`App password for ${rest[0]}: `) });
+    case "remove":
+      return removeAccount(config, rest[0]);
+    default:
+      throw new Error(`Unknown mail command "${sub}". Try: mail, mail read, mail check, mail accounts, mail add, mail remove`);
+  }
+}
+
+// Typed or pasted in Terminal, never shown and never on the command line,
+// where it would end up in the shell's history and the audit log.
+async function askHidden(question) {
+  if (!process.stdin.isTTY) throw new Error("Run this in Terminal on the Mac, so the password can be typed there");
+  const quiet = new Writable({ write: (_chunk, _enc, done) => done() });
+  const rl = createInterface({ input: process.stdin, output: quiet, terminal: true });
+  process.stdout.write(question);
+  try { return (await rl.question("")).trim(); } finally { rl.close(); process.stdout.write("\n"); }
 }
 
 async function project(sub, rest, o, config, fetchFn) {

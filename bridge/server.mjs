@@ -30,6 +30,8 @@ export const GLASSES_STYLE =
   "Reply in one or two short spoken-style sentences, under 400 characters. " +
   "No markdown, no headings, no bullet or numbered lists, no links, no emoji. " +
   "When there are several items, put them in one sentence separated by commas or semicolons. " +
+  "If you need to ask Doug something, the question is your reply; never use a tool that waits for his answer, because the glasses can't show it. " +
+  "Pass on only what Doug said: never answer a question for him or add a price, name or yes he didn't give. " +
   "Don't apologise for or mention earlier answers; just answer the question.";
 
 function sameToken(given, expected) {

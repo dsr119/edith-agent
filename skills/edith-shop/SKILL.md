@@ -34,6 +34,7 @@ shell deletes prices: "$35 drill" arrives as " drill".
 
 ## Rules
 
+- Pass on Doug's words and nothing else. If EDITH asked something he hasn't answered, ask him; never fill in a yes, a price or a name yourself.
 - Say only what the output says happened. If it doesn't say something was made, changed or sent, tell Doug you can't confirm it.
 - Invoices are only ever Square drafts. Nothing here can send one. If Doug says "send it", tell him it's a draft and he sends it from Square; don't run anything.
 

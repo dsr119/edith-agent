@@ -194,7 +194,7 @@ sed "s#__REPO__#$HOME/edith-agent#; s#__HOME__#$HOME#; s#__NODEBIN__#$(dirname $
 launchctl load ~/Library/LaunchAgents/com.edith.update.plist
 ```
 
-**Morning briefing at 7:30.** `edith briefing` asks both shops for today's appointments, adds overdue, due-today and starred to-dos, and sends it to your phone (and the G2, through ntfy). "Hey Even, brief me" gives the same thing on the glasses. Try it without sending: `edith briefing --no-send`.
+**Morning briefing at 7:30.** `edith briefing` reads today's appointments at both shops, adds overdue, due-today and starred to-dos, and sends it to your phone (and the G2, through ntfy). "Hey Even, brief me" gives the same thing on the glasses. Try it without sending: `edith briefing --no-send`.
 
 ```bash
 sed "s#__NODE__#$(which node)#; s#__REPO__#$HOME/edith-agent#; s#__HOME__#$HOME#" \

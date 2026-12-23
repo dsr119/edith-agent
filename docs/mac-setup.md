@@ -221,6 +221,10 @@ Then in `~/.edith/config.json` add
 `"whisper": { "model": "/Users/dougsmith/.edith/models/ggml-small.en.bin" }`
 and restart the bridge.
 
+**Try it with the Mac's mic:** `cd ~/edith-agent && npm run mic-test` opens a page in
+Safari. Hold the button (or the space bar), talk, let go. Allow the microphone
+the first time. Ctrl-C in Terminal stops it.
+
 ## If something's off
 
 - Glasses say nothing: is Tailscale on on the iPhone? `curl http://<tailscale ip>:8790/health` from the Mac.

@@ -175,7 +175,7 @@ export function createBridge(config = loadConfig(), fetchFn = fetch) {
         // Hold-to-talk in the app gets the same agent and the same daily
         // conversation as "Hey Even".
         askAgent: async (messages) => {
-          const out = await handleRequest({ config, body: { model: "edith", messages }, headers: {}, fetchFn, source: "glasses-app" });
+          const out = await handleRequest({ config, body: { model: "openclaw", messages }, headers: {}, fetchFn, source: "glasses-app" });
           return out.json.choices[0].message.content;
         } });
       return send(r.status, r.json);

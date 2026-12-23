@@ -11,7 +11,7 @@ const run = promisify(execFile);
 const RATE = 16000;
 
 // Words it would otherwise mishear.
-const HINT = "EDITH, Perfexxxxion Pro Shop, South Side, Valley, spec sheet, work order, thumb slug, layout, resurface, plug and redrill, Storm, Roto Grip, Hammer, Brunswick, Motiv.";
+const HINT = "EDITH, Perfexxxxion Pro Shop, South Side, Valley, spec sheet, work order, thumb slug, layout, resurface, plug and redrill, Storm Phaze, Roto Grip, Hammer, Brunswick, Motiv.";
 
 export function wav(pcm) {
   const h = Buffer.alloc(44);
@@ -22,19 +22,38 @@ export function wav(pcm) {
   return Buffer.concat([h, pcm]);
 }
 
+// Below this (a 20 ms stretch's RMS, out of 32767) it's a quiet room, not a
+// voice. Whisper given silence invents words ("Subs by www...", "Thank you."),
+// so it never sees any.
+const SPEECH_RMS = 200;
+export function hasSpeech(pcm) {
+  const frame = RATE / 50;
+  for (let i = 0; i + 1 < pcm.length; i += frame * 2) {
+    let sum = 0, n = 0;
+    for (let j = i; j + 1 < Math.min(pcm.length, i + frame * 2); j += 2, n++) sum += pcm.readInt16LE(j) ** 2;
+    if (n && Math.sqrt(sum / n) > SPEECH_RMS) return true;
+  }
+  return false;
+}
+
+// What Whisper says when it hears noise but no one talking: film subtitle credits.
+const INVENTED = /^(subs?(titles)?( by| created by)?\b.*|.*www\.\S+.*|thanks? (you )?for watching[.!]*|thank you[.!]*|you|[.\s]*)$/i;
+
 /** Whisper marks silence and noise as [BLANK_AUDIO], (wind blowing), *music*: none of it is speech. */
 export function cleanHeard(out) {
-  return String(out || "").replace(/\[[^\]]*\]|\([^)]*\)|\*[^*]*\*|♪/g, " ").replace(/\s+/g, " ").trim();
+  const heard = String(out || "").replace(/\[[^\]]*\]|\([^)]*\)|\*[^*]*\*|♪/g, " ").replace(/\s+/g, " ").trim();
+  return INVENTED.test(heard) ? "" : heard;
 }
 
 export async function transcribe(config, pcm, runFn = run) {
   const { bin, model, timeoutMs } = config.whisper;
   if (!model) throw new Error("Speech isn't set up on the Mac yet (whisper.model)");
+  if (!hasSpeech(pcm)) return "";
   const dir = await mkdtemp(join(tmpdir(), "edith-heard-"));
   try {
     const file = join(dir, "heard.wav");
     await writeFile(file, wav(pcm), { mode: 0o600 });
-    const { stdout } = await runFn(bin, ["-m", model, "-f", file, "-l", "en", "-nt", "-np", "--prompt", HINT], { timeout: timeoutMs });
+    const { stdout } = await runFn(bin, ["-m", model, "-f", file, "-l", "en", "-nt", "-np", "-sns", "--prompt", HINT], { timeout: timeoutMs });
     return cleanHeard(stdout);
   } catch (err) {
     throw new Error(err.killed ? "Speech took too long" : `Speech failed: ${String(err.message).split("\n")[0]}`);

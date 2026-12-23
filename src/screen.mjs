@@ -6,18 +6,19 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 
-export const SCREENS = ["todos", "dash", "appts", "tickets", "spec"];
+export const SCREENS = ["hub", "todos", "dash", "appts", "tickets", "work", "spec"];
 const FRESH_MS = 60_000;
 
 const SAY = {
-  todos: "to-do list", dash: "dashboard", appts: "appointments", tickets: "tickets", spec: "spec sheet",
+  hub: "home screen", work: "work tickets", todos: "to-do list", dash: "Pro Shop dashboard", appts: "appointments", tickets: "tickets", spec: "spec sheet",
 };
 
 const file = (config) => join(config.home, "screen.json");
 
 export function setScreen(config, screen, arg = null, now = Date.now()) {
   const s = String(screen || "").toLowerCase().replace(/[^a-z]/g, "");
-  const name = { todo: "todos", todolist: "todos", list: "todos", home: "dash", dashboard: "dash",
+  const name = { todo: "todos", todolist: "todos", list: "todos", home: "hub", homescreen: "hub", proshop: "dash", shop: "dash", dashboard: "dash",
+    worktickets: "work", workticket: "work", helpdesk: "work",
     appointments: "appts", appointment: "appts", ticket: "tickets", specs: "spec", specsheet: "spec" }[s] || s;
   if (!SCREENS.includes(name)) throw new Error(`Unknown screen "${screen}". Try: ${SCREENS.join(", ")}`);
   if (name === "spec" && !String(arg || "").trim()) throw new Error("Say whose spec sheet: edith show spec \"<bowler name>\"");

@@ -1,6 +1,6 @@
 ---
 name: edith-show
-description: Switch the EDITH app on Doug's G2 glasses to a screen (to-do list, dashboard, appointments, tickets, or a bowler's spec sheet). Use when Doug says "show", "pull up", "open" or "put up" one of those on his glasses or screen.
+description: Switch the EDITH app on Doug's G2 glasses to a screen (home screen, to-do list, Pro Shop dashboard, shop appointments, shop tickets, work helpdesk tickets, or a bowler's spec sheet). Use when Doug says "show", "pull up", "open" or "put up" one of those on his glasses or screen.
 ---
 
 # EDITH: show a screen on the glasses
@@ -8,10 +8,12 @@ description: Switch the EDITH app on Doug's G2 glasses to a screen (to-do list, 
 Run one of:
 
 ```
+edith show hub        # the home screen: time, weather, API credits, the apps
 edith show todos
-edith show dash
+edith show dash       # Pro Shop dashboard
 edith show appts
-edith show tickets
+edith show tickets    # Pro Shop's open tickets (shop work)
+edith show work       # Doug's IU19 helpdesk tickets (his day job)
 edith show spec "<bowler name>"
 ```
 

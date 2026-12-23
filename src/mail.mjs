@@ -303,21 +303,29 @@ export async function addAccount(config, address, { host, password, look = fetch
   const pass = server === "imap.gmail.com" ? password.replace(/\s+/g, "") : password;
   const account = { user, host: server, password: pass };
   await look(account, null);   // proves the login before anything is saved
-  editAccounts(config, (list) => [...list.filter((a) => a.user !== user), account]);
+  editMail(config, (m) => ({ ...m, accounts: [...(m.accounts || []).filter((a) => a.user !== user), account] }));
   return `${user} is connected. I'll watch it from now on; older email stays as it is.`;
 }
 
 export function removeAccount(config, address) {
   const user = String(address || "").trim().toLowerCase();
   if (!config.mail.accounts.some((a) => a.user === user)) throw new Error(`${user || "That"} isn't connected`);
-  editAccounts(config, (list) => list.filter((a) => a.user !== user));
+  editMail(config, (m) => ({ ...m, accounts: (m.accounts || []).filter((a) => a.user !== user) }));
   return `${user} is disconnected and its password is gone from this Mac.`;
 }
 
-function editAccounts(config, change) {
+/** The Anthropic key the sorter uses, tried once before it's saved. */
+export async function setKey(config, key, ask = askModel) {
+  if (!key) throw new Error("No key was entered");
+  await ask({ ...config, mail: { ...config.mail, apiKey: key } }, { system: "Reply with OK.", content: "Hello" });
+  editMail(config, (m) => ({ ...m, apiKey: key }));
+  return "The key works and is saved.";
+}
+
+function editMail(config, change) {
   let raw = {};
   try { raw = JSON.parse(readFileSync(config.path, "utf8")); } catch (err) { if (err.code !== "ENOENT") throw err; }
-  raw.mail = { ...raw.mail, accounts: change(raw.mail?.accounts || []) };
+  raw.mail = change(raw.mail || {});
   const tmp = `${config.path}.new`;
   writeFileSync(tmp, `${JSON.stringify(raw, null, 2)}\n`, { mode: 0o600 });
   renameSync(tmp, config.path);

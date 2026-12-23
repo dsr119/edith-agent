@@ -19,7 +19,7 @@
 //   $35 drill                           shell can't touch $ or quotes in them)
 //   SAID
 //   edith mail [--hours 24] [--all]     (new email in every account, sorted; read-only)
-//   edith mail read 12 | check | accounts | add <address> [--host ...] | remove <address>
+//   edith mail read 12 | check | accounts | add <address> [--host ...] | remove <address> | key
 //   edith log [--limit 20] [--errors] [--since 2026-12-20]
 //   edith check
 import { readFileSync } from "node:fs";
@@ -36,7 +36,7 @@ import { lookupSpec } from "../src/spec.mjs";
 import { sendBriefing } from "../src/briefing.mjs";
 import { text as sendText } from "../src/imessage.mjs";
 import { setScreen } from "../src/screen.mjs";
-import { addAccount, checkMail, readMail, recentMail, removeAccount, speakMail } from "../src/mail.mjs";
+import { addAccount, checkMail, readMail, recentMail, removeAccount, setKey, speakMail } from "../src/mail.mjs";
 
 const OPTIONS = {
   location: { type: "string" },
@@ -178,10 +178,12 @@ async function mail(sub, rest, o, config, fetchFn) {
       return config.mail.accounts.map((a) => a.user).join("\n") || "No email accounts yet.";
     case "add":
       return addAccount(config, rest[0], { host: o.host, password: await askHidden(`App password for ${rest[0]}: `) });
+    case "key":
+      return setKey(config, await askHidden("Anthropic API key: "));
     case "remove":
       return removeAccount(config, rest[0]);
     default:
-      throw new Error(`Unknown mail command "${sub}". Try: mail, mail read, mail check, mail accounts, mail add, mail remove`);
+      throw new Error(`Unknown mail command "${sub}". Try: mail, mail read, mail check, mail accounts, mail add, mail remove, mail key`);
   }
 }
 

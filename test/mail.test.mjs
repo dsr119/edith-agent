@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { run } from "../bin/edith.mjs";
 import { buildBriefing } from "../src/briefing.mjs";
-import { addAccount, checkMail, hostFor, isQuiet, loadMail, readMail, recentMail, removeAccount, speakMail } from "../src/mail.mjs";
+import { addAccount, checkMail, hostFor, isQuiet, loadMail, readMail, recentMail, removeAccount, setKey, speakMail } from "../src/mail.mjs";
 import { fakeWorld, testConfig } from "./helpers.mjs";
 
 const NOON = new Date("2026-12-23T17:00:00Z");
@@ -87,6 +87,9 @@ test("adding an account proves the login first, and keeps the rest of the settin
   assert.deepEqual([saved().ntfy.topic, saved().mail.accounts[0].user, statSync(config.path).mode & 0o777], ["t", "doug@gmail.com", 0o600]);
   await assert.rejects(addAccount(config, "x@gmail.com", { password: "no", look: async () => { throw new Error("the password was refused"); } }), /refused/);
   assert.equal(saved().mail.accounts.length, 1);
+  await assert.rejects(setKey(config, "bad", async () => { throw new Error("401"); }), /401/);
+  await setKey(config, "sk-good", async (c) => { assert.equal(c.mail.apiKey, "sk-good"); });
+  assert.deepEqual([saved().mail.apiKey, saved().mail.accounts.length], ["sk-good", 1]);
   removeAccount({ ...config, mail: saved().mail }, "doug@gmail.com");
   assert.equal(saved().mail.accounts.length, 0);
 });

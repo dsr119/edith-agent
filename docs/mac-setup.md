@@ -208,7 +208,7 @@ launchctl load ~/Library/LaunchAgents/com.edith.briefing.plist
 edith mail add you@gmail.com     # asks for the app password; it isn't shown
 ```
 
-It tries the login before saving it to `~/.edith/config.json`. Microsoft mail (Outlook, Hotmail, Microsoft 365) doesn't take app passwords this way: forward it to one of the Gmail accounts. Sorting uses Claude Haiku with the Anthropic key in `mail.apiKey`; the start of each new email is sent to Anthropic for that, and urgent ones go to your phone through ntfy as sender and one line. Alerts wait from 22:00 to 7:00 (`mail.quiet`). Then check every 5 minutes:
+It tries the login before saving it to `~/.edith/config.json`. Microsoft mail (Outlook, Hotmail, Microsoft 365) doesn't take app passwords this way: forward it to one of the Gmail accounts. Sorting uses Claude Haiku with your Anthropic key: `edith mail key` asks for it, tries it and saves it; the start of each new email is sent to Anthropic for that, and urgent ones go to your phone through ntfy as sender and one line. Alerts wait from 22:00 to 7:00 (`mail.quiet`). Then check every 5 minutes:
 
 ```bash
 sed "s#__NODE__#$(which node)#; s#__REPO__#$HOME/edith-agent#; s#__HOME__#$HOME#" \

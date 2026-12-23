@@ -11,7 +11,7 @@ const run = promisify(execFile);
 const RATE = 16000;
 
 // Words it would otherwise mishear.
-const HINT = "EDITH, Perfexxxxion Pro Shop, South Side, Valley, spec sheet, work order, thumb slug, layout, resurface, plug and redrill, Storm Phaze, Roto Grip, Hammer, Brunswick, Motiv.";
+const HINT = "EDITH, Perfexxxxion Pro Shop, South Side, Valley, spec sheet, work order, thumb slug, layout, resurface, plug and redrill, a $35 drilling, a $10 pair of grips, Jopo sleeve, 15 pound, Storm Phaze, Storm Ion Pro Pearl, Ion Max Pearl, Roto Grip, Hammer, Brunswick, Motiv.";
 
 export function wav(pcm) {
   const h = Buffer.alloc(44);

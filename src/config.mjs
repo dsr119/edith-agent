@@ -20,6 +20,9 @@ const DEFAULTS = {
   // Speech to text for the glasses app's hold-to-talk, on the Mac itself:
   // brew install whisper-cpp, and a model in ~/.edith/models (docs/mac-setup.md).
   whisper: { bin: "/opt/homebrew/bin/whisper-cli", model: "", timeoutMs: 15000 },
+  // Email (src/mail.mjs). Accounts are added with `edith mail add`, never by hand.
+  // apiKey: an Anthropic key; left empty, ANTHROPIC_API_KEY is used.
+  mail: { accounts: [], apiKey: "", model: "claude-haiku-5-5", quiet: ["22:00", "07:00"] },
   bridge: {
     port: 8790,
     host: "0.0.0.0",

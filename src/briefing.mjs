@@ -1,9 +1,10 @@
 // The morning briefing: today at both shops, then the to-dos that matter
-// today (overdue, due today, starred). launchd runs `edith briefing` at 7:30
+// today (overdue, due today, starred) and the email worth a look. launchd runs `edith briefing` at 7:30
 // (tools/com.edith.briefing.plist); "Hey Even, brief me" runs it too.
 import { appointmentsOn, scheduleLines } from "./schedule.mjs";
 import { listTodos } from "./todo.mjs";
 import { notify } from "./notify.mjs";
+import { mailLines } from "./mail.mjs";
 
 export const nyDate = (now = new Date()) => now.toLocaleDateString("en-CA", { timeZone: "America/New_York" });
 
@@ -31,6 +32,7 @@ export async function buildBriefing(config, { now = new Date(), fetchFn = fetch 
   ]);
   const lines = [`Good morning. It's ${day}.`, ...shops];
   lines.push(...(todos.error ? [`To-dos: couldn't check (${todos.error.message}).`] : todoLines(todos, today)));
+  try { lines.push(...mailLines(config, now)); } catch (err) { lines.push(`Email: couldn't check (${err.message}).`); }
   return lines.join("\n");
 }
 

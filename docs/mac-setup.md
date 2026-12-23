@@ -202,6 +202,20 @@ sed "s#__NODE__#$(which node)#; s#__REPO__#$HOME/edith-agent#; s#__HOME__#$HOME#
 launchctl load ~/Library/LaunchAgents/com.edith.briefing.plist
 ```
 
+**Email.** EDITH reads every inbox you add, read-only: nothing is sent, moved, deleted or marked read. Run `npm install` once in the repo. For each Gmail account, turn on 2-Step Verification, make an app password at https://myaccount.google.com/apppasswords, then in Terminal:
+
+```bash
+edith mail add you@gmail.com     # asks for the app password; it isn't shown
+```
+
+It tries the login before saving it to `~/.edith/config.json`. Microsoft mail (Outlook, Hotmail, Microsoft 365) doesn't take app passwords this way: forward it to one of the Gmail accounts. Sorting uses Claude Haiku with your Anthropic key: `edith mail key` asks for it, tries it and saves it; the start of each new email is sent to Anthropic for that, and urgent ones go to your phone through ntfy as sender and one line. Alerts wait from 22:00 to 7:00 (`mail.quiet`). Then check every 5 minutes:
+
+```bash
+sed "s#__NODE__#$(which node)#; s#__REPO__#$HOME/edith-agent#; s#__HOME__#$HOME#" \
+  tools/com.edith.mail.plist > ~/Library/LaunchAgents/com.edith.mail.plist
+launchctl load ~/Library/LaunchAgents/com.edith.mail.plist
+```
+
 **Spec sheets.** `edith spec "Joe Sutton"` reads a bowler's current sheet from ProshopSpeccy (read-only). "Hey Even, pull up Joe Sutton's specs."
 
 **Texts (iMessage).** Sign in to Messages on the Mac with your Apple ID first. `edith text "Mike" "Your ball is ready"` only shows who and what; it sends with `--yes`, which EDITH runs only after you say yes to the read-back. The first time, macOS asks whether Terminal or node may control **Messages** and **Contacts**: click **OK**/**Allow** (or System Settings → Privacy & Security → Automation).

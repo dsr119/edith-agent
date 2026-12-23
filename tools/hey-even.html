@@ -78,31 +78,37 @@ async function work(job) {
   try { note.textContent = await job(); } catch (e) { screen("", e.message); note.textContent = ""; }
   busy = false; label();
 }
-async function start() {
-  if (busy || held || !ready) return;
-  held = true;
-  let r;
-  try {
-    const stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1 } });
-    const ctx = new AudioContext(), src = ctx.createMediaStreamSource(stream), node = ctx.createScriptProcessor(4096, 1, 1);
-    r = { stream, ctx, chunks: [] };
-    node.onaudioprocess = (e) => r.chunks.push(e.inputBuffer.getChannelData(0).slice());
-    src.connect(node); node.connect(ctx.destination);
-  } catch (e) { held = false; screen("", "No mic: allow the microphone for this page, then try again. (" + e.message + ")"); return; }
-  // Let go while the browser was still asking for the mic: nothing was said yet.
-  if (!held) { close(r); note.textContent = "The mic is on now. Hold the button again and talk."; return; }
-  rec = r; screen("", "Listening…"); label();
+// The browser asks about the mic each time a file opens it, so it is opened
+// once and kept until the page closes. Sound is only kept while you hold.
+let mic = null, asking = false;
+async function openMic() {
+  if (mic && mic.stream.getAudioTracks()[0].readyState === "live") { await mic.ctx.resume(); return; }
+  const stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1 } });
+  const ctx = new AudioContext(), src = ctx.createMediaStreamSource(stream), node = ctx.createScriptProcessor(4096, 1, 1);
+  node.onaudioprocess = (e) => { if (rec) rec.push(e.inputBuffer.getChannelData(0).slice()); };
+  src.connect(node); node.connect(ctx.destination);
+  if (mic) mic.ctx.close();
+  mic = { stream, ctx, src, node };
 }
-function close(r) { r.stream.getTracks().forEach((t) => t.stop()); r.ctx.close(); }
+async function start() {
+  if (busy || held || asking || !ready) return;
+  held = asking = true;
+  try { await openMic(); }
+  catch (e) { held = false; screen("", "No mic: allow the microphone for this page, then try again. (" + e.message + ")"); return; }
+  finally { asking = false; }
+  // Let go while the browser was still asking for the mic: nothing was said yet.
+  if (!held) { note.textContent = "The mic is on now. Hold the button again and talk."; return; }
+  rec = []; screen("", "Listening…"); label();
+}
 function stop() {
   if (!held) return;
   held = false;
   if (!rec) return;
-  const r = rec, rate = r.ctx.sampleRate; rec = null; close(r);
+  const chunks = rec, rate = mic.ctx.sampleRate; rec = null;
   work(async () => {
     screen("", "Hearing that…");
     const t = performance.now();
-    const { heard } = await call("/app/listen", { audio: pcm16k(r.chunks, rate) }, 30000);
+    const { heard } = await call("/app/listen", { audio: pcm16k(chunks, rate) }, 30000);
     if (!heard) { screen("", "I didn't hear any words. Hold the button the whole time you talk."); return ""; }
     const s = ((performance.now() - t) / 1000).toFixed(1);
     return "Heard in " + s + " s. " + await ask(heard);

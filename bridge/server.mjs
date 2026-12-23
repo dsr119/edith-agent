@@ -77,7 +77,9 @@ async function askGateway(config, body, headers, requestId, fetchFn) {
       user: body.user || glassesSession(),
       stream: false,
     }),
-  });
+    // Without this a stuck OpenClaw says nothing: no late answer, no error.
+    signal: AbortSignal.timeout(config.bridge.giveUpMs),
+  }).catch((err) => { throw err.name === "TimeoutError" ? new Error("EDITH got stuck on that one. Ask again.") : err; });
   const out = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(out?.error?.message || out?.error || `OpenClaw said ${res.status}`);
   const content = out?.choices?.[0]?.message?.content;

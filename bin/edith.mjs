@@ -15,8 +15,12 @@
 //   edith show todos | dash | appts | tickets | spec "Joe Sutton"   (switch the open EDITH glasses app)
 //   edith briefing [--no-send]          (today at both shops + to-dos; sends it to the phone)
 //   edith text "Mike" "Your ball is ready" [--yes]   (without --yes: shows who and what, sends nothing)
+//   edith shop - <<'SAID'               (any words given as "-" are read from stdin, so the
+//   $35 drill                           shell can't touch $ or quotes in them)
+//   SAID
 //   edith log [--limit 20] [--errors] [--since 2026-12-20]
 //   edith check
+import { readFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 import { loadConfig, d1Ready } from "../src/config.mjs";
 import { audit, recent } from "../src/audit.mjs";
@@ -51,14 +55,24 @@ const OPTIONS = {
   yes: { type: "boolean" },
 };
 
-export async function run(argv, { config = loadConfig(), fetchFn = fetch, out = console.log } = {}) {
-  const { values: o, positionals: p } = parseArgs({ args: argv, options: OPTIONS, allowPositionals: true });
+const readStdin = () => readFileSync(0, "utf8");
+
+// Inside double quotes the shell turns "$35 drill, $5 grips" into " drill,  grips"
+// and the price is gone without an error. These gaps are what that leaves behind.
+const SHELL_ATE_IT = /^\s+\S|\S\s{2,}\S|\s[.,](\s|$)/;
+
+export async function run(argv, { config = loadConfig(), fetchFn = fetch, out = console.log, stdin = readStdin } = {}) {
+  const { values: o, positionals: typed } = parseArgs({ args: argv, options: OPTIONS, allowPositionals: true });
+  const p = typed.map((a) => (a === "-" ? stdin().trim() : a));
   const [cmd, sub, ...rest] = p;
   const name = [cmd, cmd === "todo" || cmd === "project" ? sub : null].filter(Boolean).join(" ");
   const started = Date.now();
   const input = { args: p.slice(1), options: o };
   let output;
   try {
+    if (typed.some((a) => a !== "-" && SHELL_ATE_IT.test(a))) {
+      throw new Error("Some words went missing on the way in (probably a $ amount). Nothing was done. Run it again with - and the words on stdin: <<'SAID'");
+    }
     output = await dispatch(cmd, sub, rest, o, config, fetchFn);
     out(output);
     if (cmd !== "log" && cmd !== "check" && cmd !== "help" && cmd) {

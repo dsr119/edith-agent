@@ -39,9 +39,13 @@ export function hasSpeech(pcm) {
 // What Whisper says when it hears noise but no one talking: film subtitle credits.
 const INVENTED = /^(subs?(titles)?( by| created by)?\b.*|.*www\.\S+.*|thanks? (you )?for watching[.!]*|thank you[.!]*|you|[.\s]*)$/i;
 
-/** Whisper marks silence and noise as [BLANK_AUDIO], (wind blowing), *music*: none of it is speech. */
+/**
+ * Whisper marks silence and noise as [BLANK_AUDIO], (wind blowing), *music*: none of it is speech.
+ * And it writes "15 pound" as £15, which in a bowling shop is a ball's weight, never money.
+ */
 export function cleanHeard(out) {
-  const heard = String(out || "").replace(/\[[^\]]*\]|\([^)]*\)|\*[^*]*\*|♪/g, " ").replace(/\s+/g, " ").trim();
+  const heard = String(out || "").replace(/\[[^\]]*\]|\([^)]*\)|\*[^*]*\*|♪/g, " ")
+    .replace(/£\s?(\d+(?:\.\d+)?)(?:[\s-]?pounds?\b)?/gi, "$1 pound").replace(/\s+/g, " ").trim();
   return INVENTED.test(heard) ? "" : heard;
 }
 

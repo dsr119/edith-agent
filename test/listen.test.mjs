@@ -41,6 +41,7 @@ test("silence never reaches whisper, and its invented subtitles aren't words", a
     assert.equal(cleanHeard(made), "", made);
   }
   assert.equal(cleanHeard("Thank you, text Mike his ball is ready."), "Thank you, text Mike his ball is ready.");
+  assert.equal(cleanHeard("Ion Pro Pearl, £15, and a £14-pound Phaze, $35 drilling."), "Ion Pro Pearl, 15 pound, and a 14 pound Phaze, $35 drilling.");
   assert.equal(cleanHeard("Pull up the spec sheet for Austin Smith."), "Pull up the spec sheet for Austin Smith.");
 });
 

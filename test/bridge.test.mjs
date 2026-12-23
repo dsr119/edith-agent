@@ -55,6 +55,22 @@ test("a slow answer gets 'On it' before the deadline, then arrives as an alert",
   assert.deepEqual(w.auditRows().map((x) => x.kind), ["request", "reply", "alert"]);
 });
 
+test("an OpenClaw that never answers ends in an alert and a logged error", async () => {
+  const config = testConfig({ bridge: { deadlineMs: 20, giveUpMs: 80 } });
+  const pushed = [];
+  const w = fakeWorld({ ntfy: (body) => { pushed.push(body); return {}; } });
+  const alive = setInterval(() => {}, 1000); // a pending fetch would keep node running; this stand-in doesn't
+  const stuck = (url, init) => (String(url) === config.bridge.gatewayUrl
+    ? new Promise((_, reject) => init.signal.addEventListener("abort", () => reject(init.signal.reason)))
+    : w.fetchFn(url, init));
+  const r = await handleRequest({ config, body: glassesBody("make an invoice"), headers: {}, fetchFn: stuck });
+  assert.match(replyText(r), /^On it/);
+  await r.later;
+  clearInterval(alive);
+  assert.match(pushed[0], /got stuck/);
+  assert.equal(w.auditRows().at(-1).kind, "error");
+});
+
 test("when OpenClaw fails, the glasses still get an answer and the failure is logged", async () => {
   const config = testConfig();
   const w = fakeWorld({ gateway: () => new Response(JSON.stringify({ error: { message: "model overloaded" } }), { status: 503 }) });

@@ -27,6 +27,7 @@ const DEFAULTS = {
     gatewayToken: "",
     glassesToken: "",
     deadlineMs: 22000,
+    giveUpMs: 150000, // after this a stuck answer becomes an alert that says so
     maxChars: 400,
   },
 };

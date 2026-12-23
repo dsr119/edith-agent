@@ -15,7 +15,7 @@ export function testConfig(overrides = {}) {
     proshop: { url: "https://shop.test/fn", secret: "shop-pass", location: "Valley" },
     d1: { accountId: "acct", databaseId: "db", apiToken: "cf-token" },
     ntfy: { server: "https://ntfy.test", topic: "edith-topic" },
-    bridge: { port: 0, host: "127.0.0.1", gatewayUrl: "https://gateway.test/v1/chat/completions", gatewayToken: "gw", glassesToken: "glasses", deadlineMs: 200, maxChars: 400 },
+    bridge: { port: 0, host: "127.0.0.1", gatewayUrl: "https://gateway.test/v1/chat/completions", gatewayToken: "gw", glassesToken: "glasses", deadlineMs: 200, giveUpMs: 5000, maxChars: 400 },
   };
   for (const [k, v] of Object.entries(overrides)) base[k] = typeof v === "object" && !Array.isArray(v) ? { ...base[k], ...v } : v;
   return base;

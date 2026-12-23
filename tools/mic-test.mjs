@@ -89,6 +89,9 @@ addEventListener("keydown", (e) => { if (e.code === "Space" && !e.repeat) { e.pr
 addEventListener("keyup", (e) => { if (e.code === "Space") { e.preventDefault(); stop(); } });
 </script></body></html>`;
 
+const ownPage = ({ headers }) =>
+  /^(127\.0\.0\.1|localhost)(:\d+)?$/.test(headers.host || "") && headers.origin === `http://${headers.host}`;
+
 export function createMicTest(config = loadConfig(), fetchFn = fetch) {
   const bridge = bridgeUrl(config);
   return createServer(async (req, res) => {
@@ -99,6 +102,9 @@ export function createMicTest(config = loadConfig(), fetchFn = fetch) {
     if (req.method === "GET" && (req.url === "/" || req.url === "/index.html")) return send(200, PAGE, "text/html; charset=utf-8");
     const path = { "/listen": "/app/listen", "/ask": "/app/ask" }[req.url];
     if (req.method !== "POST" || !path) return send(404, { error: "Not here" });
+    // Any website open in a browser here can post to 127.0.0.1, and EDITH acts
+    // for real: only this page itself may ask.
+    if (!ownPage(req)) return send(403, { error: "Only the mic test page can use this" });
     let raw = "";
     for await (const chunk of req) { raw += chunk; if (raw.length > 2_000_000) return send(413, { error: "Too long: keep it under a minute" }); }
     try {
@@ -117,7 +123,7 @@ export function createMicTest(config = loadConfig(), fetchFn = fetch) {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const port = Number(process.env.PORT) || 8791;
-  // localhost only: the browser allows the mic there, and nobody else can use it.
+  // localhost only: the browser allows the mic there, and other devices can't reach it.
   createMicTest().listen(port, "127.0.0.1", () => {
     const url = `http://127.0.0.1:${port}`;
     console.log(`EDITH mic test: ${url}  (Ctrl-C to stop)`);

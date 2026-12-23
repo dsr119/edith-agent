@@ -13,10 +13,14 @@ test("the mic test page passes speech to the bridge with the token, and never sh
     const page = await (await fetch(base + "/")).text();
     assert.match(page, /Hold to talk/);
     assert.doesNotMatch(page, /glasses"|Bearer/);
-    const r = await fetch(base + "/listen", { method: "POST", body: JSON.stringify({ audio: "AAAA" }) });
+    const r = await fetch(base + "/listen", { method: "POST", headers: { Origin: base }, body: JSON.stringify({ audio: "AAAA" }) });
     assert.deepEqual(await r.json(), { heard: "hi" });
     assert.equal(seen[0].url, "http://100.1.2.3:8790/app/listen");
     assert.equal(seen[0].init.headers.Authorization, "Bearer glasses");
+    for (const headers of [{}, { Origin: "https://evil.test" }]) {
+      assert.equal((await fetch(base + "/ask", { method: "POST", headers, body: "{}" })).status, 403, "other pages can't ask EDITH");
+    }
+    assert.equal(seen.length, 1);
     assert.equal((await fetch(base + "/app/todos", { method: "POST" })).status, 404, "only listen and ask");
   } finally { server.close(); }
 });

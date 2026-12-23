@@ -206,6 +206,21 @@ launchctl load ~/Library/LaunchAgents/com.edith.briefing.plist
 
 **Texts (iMessage).** Sign in to Messages on the Mac with your Apple ID first. `edith text "Mike" "Your ball is ready"` only shows who and what; it sends with `--yes`, which EDITH runs only after you say yes to the read-back. The first time, macOS asks whether Terminal or node may control **Messages** and **Contacts**: click **OK**/**Allow** (or System Settings → Privacy & Security → Automation).
 
+### Hold-to-talk in the glasses app (speech on the Mac)
+
+The Pro Shop glasses app sends what you say to the bridge, whisper.cpp turns
+it into words here, and OpenClaw answers.
+
+```
+brew install whisper-cpp
+mkdir -p ~/.edith/models
+curl -L -o ~/.edith/models/ggml-small.en.bin https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small.en.bin
+```
+
+Then in `~/.edith/config.json` add
+`"whisper": { "model": "/Users/dougsmith/.edith/models/ggml-small.en.bin" }`
+and restart the bridge.
+
 ## If something's off
 
 - Glasses say nothing: is Tailscale on on the iPhone? `curl http://<tailscale ip>:8790/health` from the Mac.

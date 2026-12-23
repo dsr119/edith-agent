@@ -87,11 +87,11 @@ async function askGateway(config, body, headers, requestId, fetchFn) {
 
 // Handles one glasses request; returns { status, json }. Work that outlives
 // the deadline keeps running; `later` resolves when it is fully finished.
-export async function handleRequest({ config, body, headers, fetchFn = fetch }) {
+export async function handleRequest({ config, body, headers, fetchFn = fetch, source = "glasses" }) {
   const requestId = newRequestId();
   const text = lastUserText(body);
   const started = Date.now();
-  const log = (entry) => audit(config, { requestId, source: "glasses", agent: "openclaw", ...entry }, fetchFn);
+  const log = (entry) => audit(config, { requestId, source, agent: "openclaw", ...entry }, fetchFn);
   await log({ kind: "request", input: text });
 
   let timer;
@@ -168,10 +168,16 @@ export function createBridge(config = loadConfig(), fetchFn = fetch) {
       let appBody = null;
       if (req.method === "POST") {
         let raw = "";
-        for await (const chunk of req) { raw += chunk; if (raw.length > 100_000) return send(413, { error: "Too big" }); }
+        for await (const chunk of req) { raw += chunk; if (raw.length > 2_000_000) return send(413, { error: "Too big" }); }
         try { appBody = JSON.parse(raw || "{}"); } catch { return send(400, { error: "Send JSON" }); }
       }
-      const r = await handleApp({ config, method: req.method, path, body: appBody, fetchFn });
+      const r = await handleApp({ config, method: req.method, path, body: appBody, fetchFn,
+        // Hold-to-talk in the app gets the same agent and the same daily
+        // conversation as "Hey Even".
+        askAgent: async (messages) => {
+          const out = await handleRequest({ config, body: { model: "edith", messages }, headers: {}, fetchFn, source: "glasses-app" });
+          return out.json.choices[0].message.content;
+        } });
       return send(r.status, r.json);
     }
     // The Even app's "verify" step: it lists models, then GETs the endpoint.

@@ -17,6 +17,9 @@ const DEFAULTS = {
   },
   d1: { accountId: "", databaseId: "", apiToken: "" },
   ntfy: { server: "https://ntfy.sh", topic: "" },
+  // Speech to text for the glasses app's hold-to-talk, on the Mac itself:
+  // brew install whisper-cpp, and a model in ~/.edith/models (docs/mac-setup.md).
+  whisper: { bin: "/opt/homebrew/bin/whisper-cli", model: "", timeoutMs: 15000 },
   bridge: {
     port: 8790,
     host: "0.0.0.0",

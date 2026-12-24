@@ -6,6 +6,7 @@
 //   POST /app/listen        { audio } 16 kHz mono 16-bit PCM, base64 -> { heard }
 //   POST /app/ask           { text, location } -> { say, done }, from OpenClaw
 //   GET  /app/screen        the screen EDITH asked for in the last minute
+//   GET  /app/hub?lat=&lon= the hub's home screen: API credits left, weather, open to-dos
 //
 // The app runs in the Even app's web view, so answers carry CORS headers
 // (the bridge adds them) and writes are audited as source "todo-app".
@@ -14,6 +15,7 @@ import { query } from "./d1.mjs";
 import { updateTodo } from "./todo.mjs";
 import { currentScreen } from "./screen.mjs";
 import { transcribe } from "./listen.mjs";
+import { hubInfo } from "./hub.mjs";
 
 const nyDate = (now = new Date()) => now.toLocaleDateString("en-CA", { timeZone: "America/New_York" });
 
@@ -40,12 +42,15 @@ export async function appTodos(config, fetchFn = fetch, now = new Date()) {
 }
 
 // Returns { status, json } for an /app path, or null for anything else.
-export async function handleApp({ config, method, path, body, fetchFn = fetch, askAgent, listen = transcribe }) {
+export async function handleApp({ config, method, path, query = new URLSearchParams(), body, fetchFn = fetch, askAgent, listen = transcribe }) {
   if (!path.startsWith("/app/")) return null;
   const started = Date.now();
   try {
     if (method === "GET" && path === "/app/todos") {
       return { status: 200, json: { todos: await appTodos(config, fetchFn), at: new Date().toISOString() } };
+    }
+    if (method === "GET" && path === "/app/hub") {
+      return { status: 200, json: await hubInfo(config, { lat: query.get("lat"), lon: query.get("lon") }, fetchFn) };
     }
     if (method === "GET" && path === "/app/screen") {
       return { status: 200, json: currentScreen(config) };

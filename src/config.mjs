@@ -26,6 +26,13 @@ const DEFAULTS = {
   // Email (src/mail.mjs). Accounts are added with `edith mail add`, never by hand.
   // apiKey: an Anthropic key; left empty, ANTHROPIC_API_KEY is used.
   mail: { accounts: [], apiKey: "", model: "claude-haiku-5-5", quiet: ["22:00", "07:00"] },
+  // API credits on the glasses hub. adminKey: an Admin API key (sk-ant-admin…)
+  // from the Claude Console, read-only use here. topUpAmount / topUpDate: the
+  // last time credits were bought (dollars, YYYY-MM-DD); left = that minus
+  // what's been spent since.
+  anthropic: { adminKey: "", topUpAmount: 0, topUpDate: "" },
+  // Hub weather when the phone doesn't share where it is.
+  weather: { lat: null, lon: null },
   bridge: {
     port: 8790,
     host: "0.0.0.0",

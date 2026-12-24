@@ -253,6 +253,24 @@ and restart the bridge.
 Safari. Hold the button (or the space bar), talk, let go. Allow the microphone
 the first time. Ctrl-C in Terminal stops it.
 
+### The glasses hub: API credits and weather
+
+The hub's home screen shows roughly how much Anthropic API money is left.
+Anthropic doesn't offer a "balance" number to apps, so the Mac works it out:
+the last top-up minus what's been spent since (Anthropic's spend numbers run
+4 to 24 hours behind, so it's close, not exact).
+
+1. In the Claude Console (platform.claude.com), Settings → Admin keys → Create
+   admin key. Only an organization admin can; a personal account first needs
+   an organization (Settings → Organization). Keep the key on the Mac only.
+2. In `~/.edith/config.json` add (type the key yourself):
+   `"anthropic": { "adminKey": "sk-ant-admin…", "topUpAmount": 50, "topUpDate": "2026-12-01" }`
+   using your last purchase's amount and date (Console → Billing). Update
+   both each time you buy credits. With no top-up it shows this month's spend.
+3. Weather uses the phone's location. If the phone won't share it, add
+   `"weather": { "lat": 41.41, "lon": -75.66 }` with your own spot.
+4. Restart the bridge: `launchctl kickstart -k gui/$(id -u)/com.edith.bridge`.
+
 ## If something's off
 
 - Glasses say nothing: is Tailscale on on the iPhone? `curl http://<tailscale ip>:8790/health` from the Mac.

@@ -183,7 +183,8 @@ export function createBridge(config = loadConfig(), fetchFn = fetch) {
         for await (const chunk of req) { raw += chunk; if (raw.length > 2_000_000) return send(413, { error: "Too big" }); }
         try { appBody = JSON.parse(raw || "{}"); } catch { return send(400, { error: "Send JSON" }); }
       }
-      const r = await handleApp({ config, method: req.method, path, body: appBody, fetchFn,
+      const query = new URL(String(req.url || ""), "http://bridge").searchParams;
+      const r = await handleApp({ config, method: req.method, path, query, body: appBody, fetchFn,
         // Hold-to-talk in the app gets the same agent and the same daily
         // conversation as "Hey Even".
         askAgent: async (messages) => {

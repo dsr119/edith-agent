@@ -12,7 +12,7 @@
 //   edith project move "SSD swap" doing
 //   edith notify "Mike's ball is drilled" [--title "Shop"] [--priority high]
 //   edith spec "Joe Sutton"            (a bowler's current spec sheet, read-only)
-//   edith show todos | dash | appts | tickets | spec "Joe Sutton"   (switch the open EDITH glasses app)
+//   edith show hub | todos | dash | appts | tickets | work | spec "Joe Sutton"   (switch the open EDITH glasses app)
 //   edith briefing [--no-send]          (today at both shops + to-dos; sends it to the phone)
 //   edith text "Mike" "Your ball is ready" [--yes]   (without --yes: shows who and what, sends nothing)
 //   edith shop - <<'SAID'               (any words given as "-" are read from stdin, so the

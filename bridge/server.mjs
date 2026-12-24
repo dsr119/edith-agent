@@ -19,6 +19,7 @@ import { loadConfig } from "../src/config.mjs";
 import { audit, newRequestId } from "../src/audit.mjs";
 import { oneLine, plain, toGlasses } from "../src/display.mjs";
 import { notify } from "../src/notify.mjs";
+import { heardDoug } from "../src/consent.mjs";
 import { handleApp } from "../src/app-api.mjs";
 
 const ON_IT = "On it. I'll send the answer to your phone.";
@@ -97,6 +98,7 @@ export async function handleRequest({ config, body, headers, fetchFn = fetch, so
   const started = Date.now();
   const log = (entry) => audit(config, { requestId, source, agent: "openclaw", ...entry }, fetchFn);
   await log({ kind: "request", input: text });
+  heardDoug(config, text);   // so a "yes" to sending a text can be checked
 
   let timer;
   const deadline = new Promise((resolve) => { timer = setTimeout(() => resolve("deadline"), config.bridge.deadlineMs); });

@@ -105,8 +105,8 @@ test("finds the last thing Doug said", () => {
 });
 
 test("the daily session follows Doug's time zone", () => {
-  assert.equal(glassesSession(new Date("2026-12-20T03:30:00Z")), "glasses-2026-12-19");
-  assert.equal(glassesSession(new Date("2026-12-20T05:30:00Z")), "glasses-2026-12-20");
+  assert.match(glassesSession(new Date("2026-12-20T03:30:00Z")), /^glasses-2026-12-19-\w+$/);
+  assert.match(glassesSession(new Date("2026-12-20T05:30:00Z")), /^glasses-2026-12-20-\w+$/);
 });
 
 test("the glasses style rules go to OpenClaw first, and a flattened list is not sent to the phone", async () => {

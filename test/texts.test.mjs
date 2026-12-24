@@ -82,6 +82,9 @@ test("copy, names, unread, one person, and who to answer", opts, async () => {
   assert.equal(await unreadTexts(config, { now: NOW, ask: echo }), "Mike Jones: Need it by 5 today / Sarah@League: Bowling tonight? / Sarah: hi");
   assert.equal(await textsWith(config, "mike", { now: NOW, ask: echo }),
     'Mike Jones: Is my ball done? / me: Tomorrow / Mike Jones: Need it by 5 today\n(To reply: edith text "+17175550199")');
+  let system;
+  await textsWith(config, "Mike", { about: "when does he need it?", now: NOW, ask: async (_c, q) => { system = q.system; return "By 5"; } });
+  assert.match(system, /Doug asks: "when does he need it\?"/);
   assert.match(await textsWith(config, "league", { now: NOW, ask: echo }), /you can't reply/);
   assert.match(await textsWith(config, "Zed", { now: NOW, ask: echo }), /No texts with Zed/);
   assert.match(await unreadTexts(config, { now: NOW, ask: async () => { throw new Error("offline"); } }), /^3 unread from Mike Jones, League, Sarah/);

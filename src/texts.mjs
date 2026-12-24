@@ -89,8 +89,10 @@ const RELAY = `You read Doug's text messages to him through his glasses. Say who
 const when = (d) => d.toLocaleString("en-US", { timeZone: "America/New_York", weekday: "short", hour: "numeric", minute: "2-digit" });
 const forModel = (t) => ({ from: t.me ? "me" : t.name, ...(t.group ? { group: t.groupName } : {}), at: when(t.at), text: t.text.slice(0, 1000) });
 
-async function relay(config, list, ask) {
-  const say = await ask(config, { system: RELAY, content: JSON.stringify(list.map(forModel)) });
+async function relay(config, list, ask, about) {
+  // The question is Doug's own, so it goes with the instructions, apart from the texts.
+  const system = about ? `${RELAY}\nDoug asks: "${about}". Answer that from the texts, with the details that matter. If they don't say, tell him so. Now is ${when(new Date())}.` : RELAY;
+  const say = await ask(config, { system, content: JSON.stringify(list.map(forModel)) });
   return String(say).replace(/\s+/g, " ").trim();
 }
 
@@ -112,7 +114,7 @@ export async function unreadTexts(config, { now = new Date(), ask = askModel } =
 }
 
 /** The latest back and forth with one person, or a group by its name. */
-export async function textsWith(config, who, { now = new Date(), ask = askModel } = {}) {
+export async function textsWith(config, who, { about, now = new Date(), ask = askModel } = {}) {
   const q = String(who || "").trim().toLowerCase();
   if (!q) throw new Error("Whose texts?");
   const { texts, stale } = await loadTexts(config, now);
@@ -125,7 +127,7 @@ export async function textsWith(config, who, { now = new Date(), ask = askModel 
   if (people.length > 1) return `Which ${who}: ${people.slice(0, 5).join(", ")}?`;
   const last = found.at(-1);
   // Someone's phone number and Apple ID can be two chats; both belong here.
-  return await relay(config, found.slice(-12), ask) + replyNote(last) + staleNote(stale);
+  return await relay(config, found.slice(about ? -60 : -12), ask, about) + replyNote(last) + staleNote(stale);
 }
 
 // ---------------------------------------------------------------------------

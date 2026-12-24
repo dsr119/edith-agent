@@ -18,7 +18,7 @@
 //   edith shop - <<'SAID'               (any words given as "-" are read from stdin, so the
 //   $35 drill                           shell can't touch $ or quotes in them)
 //   SAID
-//   edith texts | texts with "Mike" | texts check      (unread texts, one person's, and the timer's look)
+//   edith texts | texts with "Mike" [--about "what time tonight?"] | texts check      (unread texts, one person's, and the timer's look)
 //   edith mail [--hours 24] [--all]     (new email in every account, sorted; read-only)
 //   edith mail read 12 | check | accounts | add <address> [--host ...] | remove <address> | key
 //   edith log [--limit 20] [--errors] [--since 2026-12-20]
@@ -42,6 +42,7 @@ import { checkTexts, textsWith, unreadTexts } from "../src/texts.mjs";
 
 const OPTIONS = {
   location: { type: "string" },
+  about: { type: "string" },
   session: { type: "string" },
   new: { type: "boolean" },
   tag: { type: "string" },
@@ -106,7 +107,7 @@ async function dispatch(cmd, sub, rest, o, config, fetchFn) {
     case "texts":
       if (sub === undefined) return unreadTexts(config);
       if (sub === "check") return checkTexts(config, { fetchFn });
-      if (sub === "with") return textsWith(config, rest.join(" "));
+      if (sub === "with") return textsWith(config, rest.join(" "), { about: o.about });
       throw new Error(`Unknown texts command "${sub}". Try: texts, texts with <name>, texts check`);
     case "text":
       return sendText(config, sub, rest.join(" "), { yes: o.yes });

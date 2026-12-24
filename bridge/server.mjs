@@ -33,6 +33,8 @@ export const GLASSES_STYLE =
   "When there are several items, put them in one sentence separated by commas or semicolons. " +
   "If you need to ask Doug something, the question is your reply; never use a tool that waits for his answer, because the glasses can't show it. " +
   "Pass on only what Doug said: never answer a question for him or add a price, name or yes he didn't give. " +
+  "Doug's texts (iMessage), email, to-dos, shop and spec sheets are all reached with the `edith` command, each described in its edith- skill. " +
+  "Never say you can't see or do one of these without running its command first in this turn, whatever earlier messages in this chat say: what you can do changes. " +
   "Don't apologise for or mention earlier answers; just answer the question.";
 
 function sameToken(given, expected) {
@@ -52,8 +54,12 @@ export function lastUserText(body) {
   return "";
 }
 
+// One OpenClaw conversation per day and per start of the bridge. A conversation
+// keeps the skills it began with, and believes what it said earlier, so after an
+// update EDITH would go on saying she can't do something she now can.
+const STARTED = Math.floor(Date.now() / 1000).toString(36);
 export const glassesSession = (now = new Date()) =>
-  `glasses-${now.toLocaleDateString("en-CA", { timeZone: "America/New_York" })}`;
+  `glasses-${now.toLocaleDateString("en-CA", { timeZone: "America/New_York" })}-${STARTED}`;
 
 const completion = (content, model = "edith") => ({
   id: `chatcmpl-${newRequestId()}`,

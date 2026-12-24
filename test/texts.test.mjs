@@ -109,6 +109,9 @@ test("only important ones alert, once, and a failure is tried again", opts, asyn
 
 test("a reply to a number shows the name, and goes back the way they were last reached", opts, async () => {
   const sent = [];
+  const noContactsApp = async () => { throw new Error("asked the Contacts app"); };
+  assert.match(await text(config, "mike", "Ready", { run: noContactsApp }), /To Mike Jones \(\+17175550199\)/);
+  assert.match(await text(config, "Zed", "Ready", { run: noContactsApp }), /can't find Zed/);
   const run = async (_s, args) => { sent.push(args); return "sent"; };
   assert.match(await text(config, "+17175550123", "On my way", { run }), /To Sarah \(\+17175550123\): "On my way"/);
   heardDoug(config, "yes", Date.now() + 5);

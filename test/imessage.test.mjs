@@ -59,6 +59,6 @@ test("ambiguous or unknown names ask instead of guessing; numbers pass through",
   assert.equal(await text(testConfig(), "Sar", "hi", { yes: true, run: mac.run }), "Which Sar: Sarah Lee, Sara Smith?");
   assert.equal(await text(testConfig(), "Zed", "hi", { yes: true, run: mac.run }), "I can't find Zed in Contacts. Give me a number instead?");
   assert.equal(mac.sent.length, 0);
-  assert.deepEqual(await findRecipient("717-555-0142", mac.run), { name: "717-555-0142", number: "7175550142" });
+  assert.deepEqual(await findRecipient(testConfig(), "717-555-0142", mac.run), { name: "717-555-0142", number: "7175550142" });
   await assert.rejects(() => text(testConfig(), "Mike", "  ", { run: mac.run }), /What should the text say/);
 });

@@ -48,7 +48,8 @@ async function open(config) {
 export async function loadTexts(config, now = new Date()) {
   const db = await open(config);
   try {
-    const names = new Map(db.prepare("SELECT name, address FROM contact WHERE name IS NOT NULL").all().map((r) => [key(r.address), r.name]));
+    const contacts = db.prepare("SELECT name, address FROM contact WHERE name IS NOT NULL").all();
+    const names = new Map(contacts.map((r) => [key(r.address), r.name]));
     const rows = db.prepare(`SELECT m.id, m.text, m.attributedBody, CAST(m.date / 1000000 AS INTEGER) AS ms, m.is_from_me, m.is_read,
         m.cache_has_attachments, m.service, h.address, c.id AS chat, c.chat_identifier, c.display_name, c.style, c.is_filtered
       FROM message m JOIN chat_message cm ON cm.message_id = m.id JOIN chat c ON c.id = cm.chat_id
@@ -67,8 +68,29 @@ export async function loadTexts(config, now = new Date()) {
         text: said || (r.cache_has_attachments ? "(a photo or file)" : ""),
       };
     }).filter((t) => t.text);
-    return { texts, names, stale: now - statSync(copy(config)).mtimeMs > STALE_MS };
+    return { texts, names, contacts, stale: now - statSync(copy(config)).mtimeMs > STALE_MS };
   } finally { db.close(); }
+}
+
+/**
+ * Whose number a name is, from the copied contacts. `null` means ask the
+ * Contacts app instead: no copy yet, or several numbers and no text to choose by.
+ */
+export async function findContact(config, who) {
+  let texts, contacts;
+  try { ({ texts, contacts } = await loadTexts(config)); } catch { return null; }
+  if (!contacts.length) return null;
+  const q = who.toLowerCase();
+  const hit = contacts.filter((c) => c.name.toLowerCase().includes(q));
+  const exact = hit.filter((c) => c.name.toLowerCase() === q);
+  const found = exact.length ? exact : hit;
+  const people = [...new Set(found.map((c) => c.name))];
+  if (people.length !== 1) return { people };
+  const keys = new Set(found.map((c) => key(c.address)));
+  const last = texts.filter((t) => !t.group && keys.has(key(t.address))).at(-1);
+  if (last) return { people, address: last.address };
+  const numbers = [...new Map(found.filter((c) => !c.address.includes("@")).map((c) => [key(c.address), c.address])).values()];
+  return numbers.length === 1 ? { people, address: numbers[0] } : null;
 }
 
 /** A name from Contacts for a number, and how that person was last reached. Never fails: sending works without it. */

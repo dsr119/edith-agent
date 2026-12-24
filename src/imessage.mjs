@@ -6,11 +6,11 @@
 // AppleScript gets the name and words as arguments, never pasted into code.
 import { execFile } from "node:child_process";
 import { propose, requireYes } from "./consent.mjs";
-import { lookUp } from "./texts.mjs";
+import { findContact, lookUp } from "./texts.mjs";
 
-export function osascript(script, args = []) {
+export function osascript(script, args = [], timeout = 30000) {
   return new Promise((resolve, reject) => {
-    const child = execFile("osascript", ["-", ...args], { timeout: 30000 }, (err, stdout, stderr) =>
+    const child = execFile("osascript", ["-", ...args], { timeout }, (err, stdout, stderr) =>
       err ? reject(new Error(String(stderr || err.message).trim())) : resolve(String(stdout).trim()));
     child.stdin.end(script);
   });
@@ -49,18 +49,24 @@ export const looksLikeNumber = (s) => /^\+?[\d\s().-]{7,}$/.test(String(s).trim(
 export const digits = (s) => String(s).replace(/[^\d+]/g, "");
 
 /** Who "Mike" or "717-555-0100" is: { name, number } or a question. */
-export async function findRecipient(who, run = osascript) {
+export async function findRecipient(config, who, run = osascript) {
   const q = String(who || "").trim();
   if (!q) throw new Error("Who should the text go to?");
   if (looksLikeNumber(q)) return { name: q, number: digits(q) };
   if (/^\S+@\S+\.\S+$/.test(q)) return { name: q, number: q };   // an Apple ID
+  const which = (people) => ({ question: `Which ${q}: ${people.slice(0, 5).join(", ")}?` });
+  const unknown = { question: `I can't find ${q} in Contacts. Give me a number instead?` };
+  const c = await findContact(config, q);
+  if (c?.people.length === 0) return unknown;
+  if (c?.people.length > 1) return which(c.people);
+  if (c) return { name: c.people[0], number: c.address.includes("@") ? c.address : digits(c.address) };
   const rows = (await run(FIND, [q])).split("\n").filter(Boolean).map((l) => {
     const [name, number, label = ""] = l.split("\t");
     return { name, number: digits(number), label: label.replace(/[_$!<>]/g, "").toLowerCase() };
   });
   const people = [...new Set(rows.map((r) => r.name))];
-  if (!people.length) return { question: `I can't find ${q} in Contacts. Give me a number instead?` };
-  if (people.length > 1) return { question: `Which ${q}: ${people.slice(0, 5).join(", ")}?` };
+  if (!people.length) return unknown;
+  if (people.length > 1) return which(people);
   const nums = rows.filter((r) => r.name === people[0]);
   const best = nums.find((r) => /mobile|iphone|cell/.test(r.label)) || nums[0];
   return { name: best.name, number: best.number };
@@ -69,7 +75,7 @@ export async function findRecipient(who, run = osascript) {
 export async function text(config, who, message, { yes = false, run = osascript, now = Date.now() } = {}) {
   const msg = String(message || "").trim();
   if (!msg) throw new Error("What should the text say?");
-  const r = await findRecipient(who, run);
+  const r = await findRecipient(config, who, run);
   if (r.question) return r.question;
   const known = await lookUp(config, r.number);
   const name = looksLikeNumber(r.name) || r.name === r.number ? known.name || r.name : r.name;
@@ -80,6 +86,9 @@ export async function text(config, who, message, { yes = false, run = osascript,
   }
   requireYes(config, [r.number, msg], now);
   // Someone without an iPhone was last reached by SMS (through Doug's phone), so use that again.
-  await run(SEND, [r.number, msg, known.service && known.service !== "iMessage" ? "SMS" : "iMessage"]);
+  await run(SEND, [r.number, msg, known.service && known.service !== "iMessage" ? "SMS" : "iMessage"], 120000)   // the first time, macOS waits for Doug to click OK
+    .catch((err) => {
+      throw new Error(`Messages didn't confirm the send (${err.message}). Tell Doug, and that a permission box may be waiting on the Mac. It may still have gone out, so don't send it again unless he asks`);
+    });
   return `Sent. ${preview}`;
 }

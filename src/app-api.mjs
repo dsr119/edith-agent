@@ -3,6 +3,10 @@
 //
 //   GET  /app/todos         open to-dos, plus ones finished today
 //   POST /app/todos/done    { id, done } ticks one off (or back on)
+//   GET  /app/board         Punchlist's board: projects by column (backlog,
+//                           todo, doing, done) with their tasks, plus the
+//                           loose tasks (open, or finished today)
+//   POST /app/projects/move { id, status } moves a card to another column
 //   POST /app/listen        { audio } 16 kHz mono 16-bit PCM, base64 -> { heard }
 //   POST /app/ask           { text, location } -> { say, done }, from OpenClaw
 //   GET  /app/screen        the screen EDITH asked for in the last minute
@@ -11,8 +15,8 @@
 // The app runs in the Even app's web view, so answers carry CORS headers
 // (the bridge adds them) and writes are audited as source "todo-app".
 import { audit } from "./audit.mjs";
-import { query } from "./d1.mjs";
-import { updateTodo } from "./todo.mjs";
+import { query, query as d1Query } from "./d1.mjs";
+import { STATUSES, updateTodo } from "./todo.mjs";
 import { currentScreen } from "./screen.mjs";
 import { transcribe } from "./listen.mjs";
 import { hubInfo } from "./hub.mjs";
@@ -41,6 +45,36 @@ export async function appTodos(config, fetchFn = fetch, now = new Date()) {
   return rows.map(appTodo);
 }
 
+// The board as the glasses draw it. Done cards are the 20 most recently moved;
+// a project's tasks come with it (finished ones too, as Punchlist shows them).
+export async function appBoard(config, fetchFn = fetch, now = new Date()) {
+  const [{ rows: projects }, { rows: tasks }, loose] = await Promise.all([
+    query(config,
+      `SELECT id, uid, title, notes, due, status, tags, sort_order FROM projects WHERE deleted_at IS NULL AND status <> 'done'
+       UNION ALL
+       SELECT * FROM (SELECT id, uid, title, notes, due, status, tags, sort_order FROM projects
+         WHERE deleted_at IS NULL AND status = 'done' ORDER BY updated_at DESC LIMIT 20)`, [], fetchFn),
+    query(config,
+      `SELECT t.id, t.uid, t.title, t.notes, t.due, t.time_of_day, t.important, t.tags, t.done, t.project_uid, p.title AS project
+         FROM todos t JOIN projects p ON p.uid = t.project_uid
+        WHERE t.deleted_at IS NULL AND p.deleted_at IS NULL
+        ORDER BY t.done ASC, t.important DESC, t.due IS NULL, t.due ASC, t.id ASC`, [], fetchFn),
+    appTodos(config, fetchFn, now),
+  ]);
+  const order = (s) => STATUSES.indexOf(s);
+  const cards = projects
+    .sort((a, b) => order(a.status) - order(b.status) || Number(a.sort_order) - Number(b.sort_order) || Number(a.id) - Number(b.id))
+    .map((p) => {
+      let tags = [];
+      try { tags = JSON.parse(p.tags || "[]"); } catch { /* keep [] */ }
+      return { id: Number(p.id), uid: p.uid, title: p.title, notes: p.notes || "", due: p.due || null, status: p.status, tags,
+        tasks: tasks.filter((t) => t.project_uid === p.uid).map(appTodo) };
+    });
+  // Loose tasks: the ones not in any project (Punchlist's task list).
+  const inProject = new Set(tasks.map((t) => Number(t.id)));
+  return { projects: cards, tasks: loose.filter((t) => !t.project && !inProject.has(t.id)) };
+}
+
 // Returns { status, json } for an /app path, or null for anything else.
 export async function handleApp({ config, method, path, query = new URLSearchParams(), body, fetchFn = fetch, askAgent, listen = transcribe }) {
   if (!path.startsWith("/app/")) return null;
@@ -48,6 +82,28 @@ export async function handleApp({ config, method, path, query = new URLSearchPar
   try {
     if (method === "GET" && path === "/app/todos") {
       return { status: 200, json: { todos: await appTodos(config, fetchFn), at: new Date().toISOString() } };
+    }
+    if (method === "GET" && path === "/app/board") {
+      return { status: 200, json: { ...(await appBoard(config, fetchFn)), at: new Date().toISOString() } };
+    }
+    if (method === "POST" && path === "/app/projects/move") {
+      const id = Number(body?.id);
+      const status = String(body?.status || "");
+      if (!Number.isInteger(id) || id <= 0 || !STATUSES.includes(status)) {
+        return { status: 400, json: { error: `Send { id, status } with status one of ${STATUSES.join(", ")}` } };
+      }
+      // To the top of the new column, the way a drag in Punchlist lands.
+      // (`query` here is the request's search params, hence d1Query.)
+      const { rows } = await d1Query(config,
+        `UPDATE projects SET status = ?1, updated_at = ?2,
+           sort_order = (SELECT COALESCE(MIN(sort_order), 0) - 1 FROM projects WHERE status = ?1 AND deleted_at IS NULL)
+         WHERE id = ?3 AND deleted_at IS NULL RETURNING id, title, status`,
+        [status, new Date().toISOString(), id], fetchFn);
+      if (!rows.length) throw new Error(`No to-do project #${id}`);
+      const row = rows[0];
+      await audit(config, { source: "todo-app", kind: "tool", name: "project move",
+        input: { id, status }, output: `#${row.id}: ${row.title} -> ${row.status}`, ms: Date.now() - started }, fetchFn);
+      return { status: 200, json: { ok: true, project: { id: Number(row.id), title: row.title, status: row.status } } };
     }
     if (method === "GET" && path === "/app/hub") {
       return { status: 200, json: await hubInfo(config, { lat: query.get("lat"), lon: query.get("lon") }, fetchFn) };

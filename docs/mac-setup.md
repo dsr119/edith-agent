@@ -208,7 +208,7 @@ launchctl load ~/Library/LaunchAgents/com.edith.briefing.plist
 edith mail add you@gmail.com     # asks for the app password; it isn't shown
 ```
 
-It tries the login before saving it to `~/.edith/config.json`. Microsoft mail (Outlook, Hotmail, Microsoft 365) doesn't take app passwords this way: forward it to one of the Gmail accounts. Sorting uses Claude Haiku with your Anthropic key: `edith mail key` asks for it, tries it and saves it; the start of each new email is sent to Anthropic for that, and urgent ones go to your phone through ntfy as sender and one line. Alerts wait from 22:00 to 7:00 (`mail.quiet`). Then check every 5 minutes:
+It tries the login before saving it to `~/.edith/config.json`. Microsoft mail (Outlook, Hotmail, Microsoft 365) doesn't take app passwords this way: forward it to one of the Gmail accounts. Sorting uses Claude Haiku with your Anthropic key: `edith mail key` asks for it, tries it and saves it; the start of each new email is sent to Anthropic for that, and an alert goes to your phone through ntfy for urgent ones. Alerts only say that something important came in; to put the sender and a one-line summary in them, set `"alerts": { "details": true }` in `~/.edith/config.json` (they pass through ntfy.sh). Alerts wait from 22:00 to 7:00 (`mail.quiet`). Then check every 5 minutes:
 
 ```bash
 sed "s#__NODE__#$(which node)#; s#__REPO__#$HOME/edith-agent#; s#__HOME__#$HOME#" \
@@ -218,7 +218,21 @@ launchctl load ~/Library/LaunchAgents/com.edith.mail.plist
 
 **Spec sheets.** `edith spec "Joe Sutton"` reads a bowler's current sheet from ProshopSpeccy (read-only). "Hey Even, pull up Joe Sutton's specs."
 
-**Texts (iMessage).** Sign in to Messages on the Mac with your Apple ID first. `edith text "Mike" "Your ball is ready"` only shows who and what; it sends with `--yes`, which EDITH runs only after you say yes to the read-back. The first time, macOS asks whether Terminal or node may control **Messages** and **Contacts**: click **OK**/**Allow** (or System Settings → Privacy & Security → Automation).
+**Sending texts.** Sign in to Messages on the Mac with your Apple ID first. `edith text "Mike" "Your ball is ready"` only shows who and what. `--yes` sends it, and only works after you said yes to that exact text through the glasses. The first time, macOS asks whether node may control **Messages** and **Contacts**: click **OK** (or System Settings → Privacy & Security → Automation).
+
+**Reading texts.** One small program, `edith-texts`, gets Full Disk Access and copies the last 30 days of texts and your contact names to `~/.edith/texts.db` every 30 seconds. Nothing else needs that permission. Build it once (building it again means giving the permission again):
+
+```bash
+mkdir -p ~/.edith/bin && cd ~/edith-agent
+clang -O2 -o ~/.edith/bin/edith-texts native/edith-texts.c -lsqlite3
+codesign -f -s - -i com.edith.texts ~/.edith/bin/edith-texts
+for job in texts-copy texts-check; do
+  sed "s#__NODE__#$(which node)#; s#__REPO__#$HOME/edith-agent#; s#__HOME__#$HOME#g" tools/com.edith.$job.plist > ~/Library/LaunchAgents/com.edith.$job.plist
+done
+launchctl load ~/Library/LaunchAgents/com.edith.texts-copy.plist
+```
+
+System Settings → Privacy & Security → Full Disk Access: turn on **edith-texts** (if it isn't listed, press **+**, then Cmd+Shift+G, and enter `~/.edith/bin/edith-texts`). When `~/.edith/texts.db` appears, `edith texts` works. Then load `com.edith.texts-check.plist` the same way: every minute it looks for new texts, has Claude Haiku pick the important ones, and sends an alert. What you're read, and new texts being checked, go to Anthropic for that.
 
 ### Hold-to-talk in the glasses app (speech on the Mac)
 
@@ -238,6 +252,24 @@ and restart the bridge.
 **Try it with the Mac's mic:** `cd ~/edith-agent && npm run mic-test` opens a page in
 Safari. Hold the button (or the space bar), talk, let go. Allow the microphone
 the first time. Ctrl-C in Terminal stops it.
+
+### The glasses hub: API credits and weather
+
+The hub's home screen shows roughly how much Anthropic API money is left.
+Anthropic doesn't offer a "balance" number to apps, so the Mac works it out:
+the last top-up minus what's been spent since (Anthropic's spend numbers run
+4 to 24 hours behind, so it's close, not exact).
+
+1. In the Claude Console (platform.claude.com), Settings → Admin keys → Create
+   admin key. Only an organization admin can; a personal account first needs
+   an organization (Settings → Organization). Keep the key on the Mac only.
+2. In `~/.edith/config.json` add (type the key yourself):
+   `"anthropic": { "adminKey": "sk-ant-admin…", "topUpAmount": 50, "topUpDate": "2026-12-01" }`
+   using your last purchase's amount and date (Console → Billing). Update
+   both each time you buy credits. With no top-up it shows this month's spend.
+3. Weather uses the phone's location. If the phone won't share it, add
+   `"weather": { "lat": 41.41, "lon": -75.66 }` with your own spot.
+4. Restart the bridge: `launchctl kickstart -k gui/$(id -u)/com.edith.bridge`.
 
 ## If something's off
 

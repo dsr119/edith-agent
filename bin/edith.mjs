@@ -12,12 +12,13 @@
 //   edith project move "SSD swap" doing
 //   edith notify "Mike's ball is drilled" [--title "Shop"] [--priority high]
 //   edith spec "Joe Sutton"            (a bowler's current spec sheet, read-only)
-//   edith show todos | dash | appts | tickets | spec "Joe Sutton"   (switch the open EDITH glasses app)
+//   edith show hub | todos | dash | appts | tickets | work | spec "Joe Sutton"   (switch the open EDITH glasses app)
 //   edith briefing [--no-send]          (today at both shops + to-dos; sends it to the phone)
 //   edith text "Mike" "Your ball is ready" [--yes]   (without --yes: shows who and what, sends nothing)
 //   edith shop - <<'SAID'               (any words given as "-" are read from stdin, so the
 //   $35 drill                           shell can't touch $ or quotes in them)
 //   SAID
+//   edith texts | texts with "Mike" [--about "what time tonight?"] | texts check      (unread texts, one person's, and the timer's look)
 //   edith mail [--hours 24] [--all]     (new email in every account, sorted; read-only)
 //   edith mail read 12 | check | accounts | add <address> [--host ...] | remove <address> | key
 //   edith log [--limit 20] [--errors] [--since 2026-12-20]
@@ -37,9 +38,11 @@ import { sendBriefing } from "../src/briefing.mjs";
 import { text as sendText } from "../src/imessage.mjs";
 import { setScreen } from "../src/screen.mjs";
 import { addAccount, checkMail, readMail, recentMail, removeAccount, setKey, speakMail } from "../src/mail.mjs";
+import { checkTexts, textsWith, unreadTexts } from "../src/texts.mjs";
 
 const OPTIONS = {
   location: { type: "string" },
+  about: { type: "string" },
   session: { type: "string" },
   new: { type: "boolean" },
   tag: { type: "string" },
@@ -101,8 +104,13 @@ async function dispatch(cmd, sub, rest, o, config, fetchFn) {
       const r = await askShop(config, { text, session: o.session, location: o.location, fresh: o.new }, fetchFn);
       return r.done ? r.say : `${r.say}\n(EDITH is waiting for an answer: run edith shop again with Doug's reply.)`;
     }
+    case "texts":
+      if (sub === undefined) return unreadTexts(config);
+      if (sub === "check") return checkTexts(config, { fetchFn });
+      if (sub === "with") return textsWith(config, rest.join(" "), { about: o.about });
+      throw new Error(`Unknown texts command "${sub}". Try: texts, texts with <name>, texts check`);
     case "text":
-      return sendText(sub, rest.join(" "), { yes: o.yes });
+      return sendText(config, sub, rest.join(" "), { yes: o.yes });
     case "mail":
       return mail(sub, rest, o, config, fetchFn);
     case "briefing":
@@ -126,9 +134,9 @@ async function dispatch(cmd, sub, rest, o, config, fetchFn) {
       return check(config, fetchFn);
     case undefined:
     case "help":
-      return "Commands: shop, spec, show, briefing, mail, text, todo, project, notify, log, check. See the top of bin/edith.mjs.";
+      return "Commands: shop, spec, show, briefing, mail, text, texts, todo, project, notify, log, check. See the top of bin/edith.mjs.";
     default:
-      throw new Error(`Unknown command "${cmd}". Try: shop, spec, show, briefing, mail, text, todo, project, notify, log, check`);
+      throw new Error(`Unknown command "${cmd}". Try: shop, spec, show, briefing, mail, text, texts, todo, project, notify, log, check`);
   }
 }
 

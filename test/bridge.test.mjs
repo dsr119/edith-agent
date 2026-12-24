@@ -18,7 +18,7 @@ test("a quick answer goes straight to the glasses, cleaned, and is logged", asyn
   assert.equal(seen[0].headers.Authorization, "Bearer gw");
   assert.equal(seen[0].headers["x-openclaw-agent-id"], "main");
   assert.equal(seen[0].body.stream, false);
-  assert.match(seen[0].body.user, /^glasses-\d{4}-\d{2}-\d{2}$/, "one OpenClaw session per day");
+  assert.match(seen[0].body.user, /^glasses-\d{4}-\d{2}-\d{2}-\w+$/, "one OpenClaw session per day");
   const rows = w.auditRows();
   assert.deepEqual(rows.map((x) => x.kind), ["request", "reply"]);
   assert.equal(rows[0].input, "book Mike Tuesday");
@@ -105,8 +105,8 @@ test("finds the last thing Doug said", () => {
 });
 
 test("the daily session follows Doug's time zone", () => {
-  assert.equal(glassesSession(new Date("2026-12-20T03:30:00Z")), "glasses-2026-12-19");
-  assert.equal(glassesSession(new Date("2026-12-20T05:30:00Z")), "glasses-2026-12-20");
+  assert.match(glassesSession(new Date("2026-12-20T03:30:00Z")), /^glasses-2026-12-19-\w+$/);
+  assert.match(glassesSession(new Date("2026-12-20T05:30:00Z")), /^glasses-2026-12-20-\w+$/);
 });
 
 test("the glasses style rules go to OpenClaw first, and a flattened list is not sent to the phone", async () => {

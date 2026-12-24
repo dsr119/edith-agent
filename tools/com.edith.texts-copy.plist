@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Copies recent texts for EDITH to read (native/edith-texts.c) every 30 seconds. Install (docs/mac-setup.md):
+    sed "s#__HOME__#$HOME#g" \
+      tools/com.edith.texts-copy.plist > ~/Library/LaunchAgents/com.edith.texts-copy.plist
+    launchctl load ~/Library/LaunchAgents/com.edith.texts-copy.plist
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.edith.texts-copy</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>__HOME__/.edith/bin/edith-texts</string>
+  </array>
+  <key>StartInterval</key><integer>30</integer>
+  <key>StandardOutPath</key><string>__HOME__/.edith/texts.log</string>
+  <key>StandardErrorPath</key><string>__HOME__/.edith/texts.log</string>
+</dict>
+</plist>

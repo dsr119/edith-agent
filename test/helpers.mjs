@@ -15,6 +15,7 @@ export function testConfig(overrides = {}) {
     proshop: { url: "https://shop.test/fn", secret: "shop-pass", location: "Valley" },
     shopDb: { url: "https://shopdb.test" },
     d1: { accountId: "acct", databaseId: "db", apiToken: "cf-token" },
+    alerts: { details: true },
     mail: { accounts: [], apiKey: "k", model: "claude-haiku-5-5", quiet: ["22:00", "07:00"] },
     ntfy: { server: "https://ntfy.test", topic: "edith-topic" },
     bridge: { port: 0, host: "127.0.0.1", gatewayUrl: "https://gateway.test/v1/chat/completions", gatewayToken: "gw", glassesToken: "glasses", deadlineMs: 200, giveUpMs: 5000, maxChars: 400 },

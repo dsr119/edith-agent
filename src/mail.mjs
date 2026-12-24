@@ -117,6 +117,11 @@ export async function askModel(config, { system, content, schema, maxTokens = 80
     system,
     messages: [{ role: "user", content }],
     output_config: { effort: "low", ...(schema ? { format: { type: "json_schema", schema } } : {}) },
+  }).catch((err) => {
+    if (err.status === 401 || /authentication method/.test(err.message)) {
+      throw new Error("The Anthropic key for reading texts and email is missing or wrong. Tell Doug to run this on the Mac: edith mail key");
+    }
+    throw err;
   });
   if (res.stop_reason !== "end_turn") throw new Error(`the model stopped early (${res.stop_reason})`);
   return res.content.filter((b) => b.type === "text").map((b) => b.text).join("");
@@ -224,7 +229,8 @@ export async function checkMail(config, { now = new Date(), fetchFn = fetch, loo
     if (!isQuiet(config.mail.quiet, now)) {
       // Also catches what waited out the night or a failed send.
       for (const i of state.items.filter((x) => x.level === "urgent" && !x.alerted && now - new Date(x.at) < 24 * HOUR)) {
-        alerts.push({ message: `${i.from}: ${i.summary}`, title: `Email #${i.n}`, item: i });
+        const message = config.alerts.details ? `${i.from}: ${i.summary}` : `An important email. Say "Hey Even, read email ${i.n}".`;
+        alerts.push({ message, title: `Email #${i.n}`, item: i });
       }
     }
     for (const { item, ...a } of alerts) {

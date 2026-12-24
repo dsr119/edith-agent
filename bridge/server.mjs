@@ -19,6 +19,7 @@ import { loadConfig } from "../src/config.mjs";
 import { audit, newRequestId } from "../src/audit.mjs";
 import { oneLine, plain, toGlasses } from "../src/display.mjs";
 import { notify } from "../src/notify.mjs";
+import { heardDoug } from "../src/consent.mjs";
 import { handleApp } from "../src/app-api.mjs";
 
 const ON_IT = "On it. I'll send the answer to your phone.";
@@ -32,6 +33,8 @@ export const GLASSES_STYLE =
   "When there are several items, put them in one sentence separated by commas or semicolons. " +
   "If you need to ask Doug something, the question is your reply; never use a tool that waits for his answer, because the glasses can't show it. " +
   "Pass on only what Doug said: never answer a question for him or add a price, name or yes he didn't give. " +
+  "Doug's texts (iMessage), email, to-dos, shop and spec sheets are all reached with the `edith` command, each described in its edith- skill. " +
+  "Never say you can't see or do one of these without running its command first in this turn, whatever earlier messages in this chat say: what you can do changes. " +
   "Don't apologise for or mention earlier answers; just answer the question.";
 
 function sameToken(given, expected) {
@@ -51,8 +54,12 @@ export function lastUserText(body) {
   return "";
 }
 
+// One OpenClaw conversation per day and per start of the bridge. A conversation
+// keeps the skills it began with, and believes what it said earlier, so after an
+// update EDITH would go on saying she can't do something she now can.
+const STARTED = Math.floor(Date.now() / 1000).toString(36);
 export const glassesSession = (now = new Date()) =>
-  `glasses-${now.toLocaleDateString("en-CA", { timeZone: "America/New_York" })}`;
+  `glasses-${now.toLocaleDateString("en-CA", { timeZone: "America/New_York" })}-${STARTED}`;
 
 const completion = (content, model = "edith") => ({
   id: `chatcmpl-${newRequestId()}`,
@@ -97,6 +104,7 @@ export async function handleRequest({ config, body, headers, fetchFn = fetch, so
   const started = Date.now();
   const log = (entry) => audit(config, { requestId, source, agent: "openclaw", ...entry }, fetchFn);
   await log({ kind: "request", input: text });
+  heardDoug(config, text);   // so a "yes" to sending a text can be checked
 
   let timer;
   const deadline = new Promise((resolve) => { timer = setTimeout(() => resolve("deadline"), config.bridge.deadlineMs); });
@@ -175,7 +183,8 @@ export function createBridge(config = loadConfig(), fetchFn = fetch) {
         for await (const chunk of req) { raw += chunk; if (raw.length > 2_000_000) return send(413, { error: "Too big" }); }
         try { appBody = JSON.parse(raw || "{}"); } catch { return send(400, { error: "Send JSON" }); }
       }
-      const r = await handleApp({ config, method: req.method, path, body: appBody, fetchFn,
+      const query = new URL(String(req.url || ""), "http://bridge").searchParams;
+      const r = await handleApp({ config, method: req.method, path, query, body: appBody, fetchFn,
         // Hold-to-talk in the app gets the same agent and the same daily
         // conversation as "Hey Even".
         askAgent: async (messages) => {

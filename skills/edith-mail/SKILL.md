@@ -10,6 +10,7 @@ edith mail [--hours 24] [--all]     what's new, urgent first; --all includes new
 edith mail read <number>            what one email says
 ```
 
+- "Read email 12" means `edith mail read 12`.
 - Tell Doug the ones that matter in one or two short sentences, by sender. Mention the number only if he needs it to pick one.
 - To answer "what did Storm say?", run `edith mail --all --hours 72`, find the sender, then `edith mail read <number>`.
 - You can't send, reply to, delete or mark email. If Doug asks, say so.

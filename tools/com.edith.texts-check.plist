@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Looks for important new texts (edith texts check) every minute. Install (docs/mac-setup.md):
+    sed "s#__NODE__#$(which node)#; s#__REPO__#$HOME/edith-agent#; s#__HOME__#$HOME#" \
+      tools/com.edith.texts-check.plist > ~/Library/LaunchAgents/com.edith.texts-check.plist
+    launchctl load ~/Library/LaunchAgents/com.edith.texts-check.plist
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.edith.texts-check</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>__NODE__</string>
+    <string>__REPO__/bin/edith.mjs</string>
+    <string>texts</string>
+    <string>check</string>
+  </array>
+  <key>StartInterval</key><integer>60</integer>
+  <key>StandardOutPath</key><string>__HOME__/.edith/texts.log</string>
+  <key>StandardErrorPath</key><string>__HOME__/.edith/texts.log</string>
+</dict>
+</plist>

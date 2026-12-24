@@ -18,7 +18,7 @@ test("a quick answer goes straight to the glasses, cleaned, and is logged", asyn
   assert.equal(seen[0].headers.Authorization, "Bearer gw");
   assert.equal(seen[0].headers["x-openclaw-agent-id"], "main");
   assert.equal(seen[0].body.stream, false);
-  assert.match(seen[0].body.user, /^glasses-\d{4}-\d{2}-\d{2}$/, "one OpenClaw session per day");
+  assert.match(seen[0].body.user, /^glasses-\d{4}-\d{2}-\d{2}-\w+$/, "one OpenClaw session per day");
   const rows = w.auditRows();
   assert.deepEqual(rows.map((x) => x.kind), ["request", "reply"]);
   assert.equal(rows[0].input, "book Mike Tuesday");

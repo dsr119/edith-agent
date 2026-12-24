@@ -4,7 +4,7 @@ import { handleApp } from "../src/app-api.mjs";
 import { currentScreen, setScreen } from "../src/screen.mjs";
 import { createBridge } from "../bridge/server.mjs";
 import { fakeWorld, testConfig } from "./helpers.mjs";
-import { addTodo, updateTodo } from "../src/todo.mjs";
+import { addProject, addTodo, updateTodo } from "../src/todo.mjs";
 
 test("the glasses app gets open to-dos and today's finished ones, shaped for the app", async () => {
   const config = testConfig();
@@ -71,4 +71,33 @@ test("the bridge answers the app with CORS, preflight included, and still checks
   } finally {
     server.close();
   }
+});
+
+test("the glasses board: projects by column with their tasks, loose tasks apart, and cards move", async () => {
+  const config = testConfig();
+  const w = fakeWorld();
+  const site = await addProject(config, { title: "Proshop Website", status: "todo" }, w.fetchFn);
+  const room = await addProject(config, { title: "Clean Room", status: "doing" }, w.fetchFn);
+  await addProject(config, { title: "Glasses", status: "backlog" }, w.fetchFn);
+  await addTodo(config, { title: "Add a search box", project: "Proshop Website" }, w.fetchFn);
+  await addTodo(config, { title: "Clean Car" }, w.fetchFn);
+  const r = await handleApp({ config, method: "GET", path: "/app/board", fetchFn: w.fetchFn });
+  assert.equal(r.status, 200);
+  assert.deepEqual(r.json.projects.map((p) => [p.title, p.status]),
+    [["Glasses", "backlog"], ["Proshop Website", "todo"], ["Clean Room", "doing"]]);
+  assert.deepEqual(r.json.projects[1].tasks.map((t) => t.title), ["Add a search box"]);
+  assert.deepEqual(r.json.tasks.map((t) => t.title), ["Clean Car"]);
+
+  const moved = await handleApp({ config, method: "POST", path: "/app/projects/move", body: { id: site.id, status: "doing" }, fetchFn: w.fetchFn });
+  assert.equal(moved.status, 200);
+  assert.equal(moved.json.project.status, "doing");
+  const after = await handleApp({ config, method: "GET", path: "/app/board", fetchFn: w.fetchFn });
+  // A moved card lands on top of its new column.
+  assert.deepEqual(after.json.projects.filter((p) => p.status === "doing").map((p) => p.id), [site.id, room.id]);
+  assert.deepEqual(w.auditRows().filter((x) => x.name === "project move").map((x) => x.output), [`#${site.id}: Proshop Website -> doing`]);
+
+  const bad = await handleApp({ config, method: "POST", path: "/app/projects/move", body: { id: site.id, status: "later" }, fetchFn: w.fetchFn });
+  assert.equal(bad.status, 400);
+  const missing = await handleApp({ config, method: "POST", path: "/app/projects/move", body: { id: 999, status: "done" }, fetchFn: w.fetchFn });
+  assert.equal(missing.status, 404);
 });

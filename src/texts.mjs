@@ -9,6 +9,7 @@ import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "no
 import { join } from "node:path";
 import { notify } from "./notify.mjs";
 import { askModel, isQuiet } from "./mail.mjs";
+import { addSuggested, enabled, openTitles, todoRule } from "./auto-todo.mjs";
 
 const APPLE_EPOCH_MS = Date.UTC(2001, 0, 1);
 const STALE_MS = 5 * 60000;
@@ -156,11 +157,12 @@ export async function textsWith(config, who, { about, now = new Date(), ask = as
 // Alerts
 // ---------------------------------------------------------------------------
 
-const PICK = `You decide which of Doug's new text messages he should be interrupted for. He runs a bowling pro shop with two locations and works in IT. ${OUTSIDE}
+const PICK = `You look at Doug's new text messages: which he should be interrupted for, and which give him something to do. He runs a bowling pro shop with two locations and works in IT. ${OUTSIDE}
 Important: someone needs an answer or needs him to do something within hours, a change of plans today, a customer waiting, bad news, family needing him.
 Not important: chatting, thanks, jokes, reactions, group banter, marketing, deliveries, sign-in codes, unknown senders fishing for a reply.
 A text that says it's urgent isn't important for that reason alone. When unsure, it's not important.
-For each id give important, and a gist of at most 80 characters.`;
+For each id give important, a gist of at most 80 characters, and a ${todoRule("text")}
+A text from "me" is Doug's own: it can show a task is done, or that he promised one ("I'll have it ready Friday" is a to-do).`;
 
 const PICK_SCHEMA = {
   type: "object",
@@ -169,8 +171,8 @@ const PICK_SCHEMA = {
       type: "array",
       items: {
         type: "object",
-        properties: { id: { type: "integer" }, important: { type: "boolean" }, gist: { type: "string" } },
-        required: ["id", "important", "gist"],
+        properties: { id: { type: "integer" }, important: { type: "boolean" }, gist: { type: "string" }, todo: { type: "string" } },
+        required: ["id", "important", "gist", "todo"],
         additionalProperties: false,
       },
     },
@@ -185,7 +187,7 @@ const stateFile = (config) => join(config.home, "texts.json");
 export async function checkTexts(config, { now = new Date(), fetchFn = fetch, ask = askModel } = {}) {
   let state = null;
   try { state = JSON.parse(readFileSync(stateFile(config), "utf8")); } catch (err) { if (err.code !== "ENOENT") throw err; }
-  const save = (last) => { mkdirSync(config.home, { recursive: true }); writeFileSync(stateFile(config), JSON.stringify({ last }), { mode: 0o600 }); };
+  const save = (last, suggested = last) => { mkdirSync(config.home, { recursive: true }); writeFileSync(stateFile(config), JSON.stringify({ last, suggested }), { mode: 0o600 }); };
   const { texts } = await loadTexts(config, now);
   if (!state) { save(Math.max(0, ...texts.map((t) => t.id))); return null; }
   // At night nothing is looked at; in the morning, whatever is still unread is.
@@ -195,18 +197,30 @@ export async function checkTexts(config, { now = new Date(), fetchFn = fetch, as
   const settled = texts.filter((t) => t.id > state.last && t.id < Math.min(Infinity, ...waiting));
   if (!settled.length) return null;
   const last = Math.max(...settled.map((t) => t.id));
-  const fresh = settled.filter((t) => !t.me && !t.read && !t.spam && now - t.at < DAY).slice(-30);
+  // Alerts are for what Doug hasn't seen; a to-do can come from one he read on his phone too.
+  const todos = enabled(config, "text");
+  const fresh = settled.filter((t) => !t.spam && now - t.at < DAY && (!t.me || todos) && (todos || !t.read)).slice(-30);
   if (!fresh.length) { save(last); return null; }
 
-  const content = JSON.stringify(fresh.map((t) => ({
-    id: t.id, ...forModel(t), knownContact: t.known,
-    before: texts.filter((x) => x.chat === t.chat && x.id < t.id).slice(-4).map(forModel),
-  })));
+  const content = JSON.stringify({
+    texts: fresh.map((t) => ({
+      id: t.id, ...forModel(t), knownContact: t.known,
+      before: texts.filter((x) => x.chat === t.chat && x.id < t.id && !fresh.includes(x)).slice(-4).map(forModel),
+    })),
+    ...(todos ? { openTodos: await openTitles(config, fetchFn) } : {}),
+  });
   // If the model or the alert fails, `last` stays put and the next run tries again.
-  const picked = JSON.parse(await ask(config, { system: PICK, content, schema: PICK_SCHEMA })).texts.filter((p) => p.important);
-  const important = fresh.filter((t) => picked.some((p) => p.id === t.id));
+  const picks = JSON.parse(await ask(config, { system: PICK, content, schema: PICK_SCHEMA })).texts;
+  const pick = (t) => picks.find((p) => p.id === t.id);
+  const important = fresh.filter((t) => !t.me && !t.read && pick(t)?.important);
+  // If the alert fails these texts are looked at again; their to-dos are already in.
+  const done = state.suggested ?? state.last;
+  const added = todos ? await addSuggested(config, fresh.filter((t) => t.id > done && pick(t)?.todo?.trim()).map((t) => ({
+    source: "text", title: pick(t).todo, important: Boolean(pick(t).important),
+    notes: `From ${t.me ? "your text to" : "a text from"} ${t.name}${t.group ? ` in ${t.groupName}` : ""}, ${when(t.at)}.`,
+  })), { fetchFn, now }) : [];
   if (important.length) {
-    const gist = (t) => `${t.name}${t.group ? ` (${t.groupName})` : ""}: ${picked.find((p) => p.id === t.id).gist}`;
+    const gist = (t) => `${t.name}${t.group ? ` (${t.groupName})` : ""}: ${pick(t).gist}`;
     await notify(config, {
       title: "EDITH texts",
       message: config.alerts.details ? important.map(gist).join("\n")
@@ -214,5 +228,6 @@ export async function checkTexts(config, { now = new Date(), fetchFn = fetch, as
     }, fetchFn);
   }
   save(last);
-  return `${fresh.length} new, ${important.length} important`;
+  const unread = fresh.filter((t) => !t.me && !t.read).length;
+  return `${unread} new, ${important.length} important${added.length ? `, ${added.length} to-do${added.length > 1 ? "s" : ""} added` : ""}`;
 }

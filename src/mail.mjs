@@ -13,6 +13,7 @@ import { mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } 
 import { resolveMx } from "node:dns/promises";
 import { join } from "node:path";
 import { notify } from "./notify.mjs";
+import { addSuggested, enabled, openTitles, todoRule } from "./auto-todo.mjs";
 
 const KEEP = 300;            // emails remembered
 const PER_CHECK = 40;        // per account; more than that after an outage are only counted
@@ -138,7 +139,9 @@ Give each email a level:
 - junk: newsletters, promotions, social notifications, surveys, sign-in codes, automatic receipts that need nothing.
 An email that calls itself urgent isn't urgent for that reason. When unsure, choose the lower level.
 
-And a summary of at most 100 characters: what it says and what Doug has to do, if anything. Don't repeat the sender.`;
+And a summary of at most 100 characters: what it says and what Doug has to do, if anything. Don't repeat the sender.
+
+And a ${todoRule("email")} Junk never has a to-do.`;
 
 const SORT_SCHEMA = {
   type: "object",
@@ -147,8 +150,8 @@ const SORT_SCHEMA = {
       type: "array",
       items: {
         type: "object",
-        properties: { id: { type: "integer" }, level: { type: "string", enum: ["urgent", "normal", "junk"] }, summary: { type: "string" } },
-        required: ["id", "level", "summary"],
+        properties: { id: { type: "integer" }, level: { type: "string", enum: ["urgent", "normal", "junk"] }, summary: { type: "string" }, todo: { type: "string" } },
+        required: ["id", "level", "summary", "todo"],
         additionalProperties: false,
       },
     },
@@ -160,14 +163,18 @@ const SORT_SCHEMA = {
 const oneLine = (s, n) => { const t = String(s || "").replace(/\s+/g, " ").trim(); return t.length > n ? `${t.slice(0, n - 1)}…` : t; };
 
 /** Adds level and summary to each. If the model can't, they're all "normal" with their subject, so none is lost. */
-export async function sortMail(config, mail, ask = askModel) {
+export async function sortMail(config, mail, ask = askModel, openTodos = null) {
   const unsorted = (m) => ({ ...m, level: "normal", summary: oneLine(m.subject, 100) });
   if (!mail.length) return [];
   try {
-    const content = JSON.stringify(mail.map((m, id) => ({ id, to: m.account, from: `${m.from} <${m.address}>`, subject: m.subject, text: m.text.slice(0, BODY_CHARS) })));
+    const content = JSON.stringify({
+      emails: mail.map((m, id) => ({ id, to: m.account, from: `${m.from} <${m.address}>`, subject: m.subject, text: m.text.slice(0, BODY_CHARS) })),
+      ...(openTodos ? { openTodos } : {}),
+    });
     const { emails } = JSON.parse(await ask(config, { system: SORT, content, schema: SORT_SCHEMA }));
     const by = new Map(emails.map((e) => [e.id, e]));
-    return mail.map((m, id) => (by.has(id) ? { ...m, level: by.get(id).level, summary: oneLine(by.get(id).summary, 140) || oneLine(m.subject, 100) } : unsorted(m)));
+    const todo = (e) => (e.level !== "junk" && String(e.todo || "").trim() ? { todo: oneLine(e.todo, 80) } : {});
+    return mail.map((m, id) => (by.has(id) ? { ...m, level: by.get(id).level, summary: oneLine(by.get(id).summary, 140) || oneLine(m.subject, 100), ...todo(by.get(id)) } : unsorted(m)));
   } catch (err) {
     console.error(`Sorting email failed: ${err.message}`);
     return mail.map(unsorted);
@@ -222,9 +229,18 @@ export async function checkMail(config, { now = new Date(), fetchFn = fetch, loo
         fresh.push({ ...m, account: a.user, validity: r.mark.validity });
       }
     }
-    const added = (await sortMail(config, fresh, ask)).map(({ text, address, ...m }) => ({ n: state.next++, ...m }));
+    const canTodo = enabled(config, "email");
+    const todos = canTodo && fresh.length ? await openTitles(config, fetchFn) : null;
+    const added = (await sortMail(config, fresh, ask, todos)).map(({ text, address, todo, ...m }) => ({ n: state.next++, ...m, ...(todo ? { todo } : {}) }));
     state.items = [...state.items, ...added].slice(-KEEP);
     saveMail(config, state);
+    // Saved first, so an email is never turned into a to-do twice; one that can't be added waits in suggested.json.
+    if (canTodo) {
+      await addSuggested(config, added.filter((i) => i.todo).map((i) => ({
+        source: "email", title: i.todo, important: i.level === "urgent",
+        notes: `From an email from ${i.from} to ${i.account}: ${i.subject}. Say "read email ${i.n}".`,
+      })), { fetchFn, now });
+    }
 
     if (!isQuiet(config.mail.quiet, now)) {
       // Also catches what waited out the night or a failed send.

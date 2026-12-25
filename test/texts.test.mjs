@@ -95,7 +95,7 @@ test("only important ones alert, once, and a failure is tried again", opts, asyn
   const got = [];
   const w = fakeWorld({ ntfy: (b) => { got.push(b); return {}; } });
   let asked;
-  const ask = async (_c, { content }) => { asked = JSON.parse(content); return JSON.stringify({ texts: asked.map((t) => ({ id: t.id, important: t.id === 4, gist: "needs his ball by 5" })) }); };
+  const ask = async (_c, { content }) => { asked = JSON.parse(content).texts; return JSON.stringify({ texts: asked.map((t) => ({ id: t.id, important: t.id === 4, gist: "needs his ball by 5", todo: "" })) }); };
   await assert.rejects(checkTexts(config, { now: NOW, fetchFn: w.fetchFn, ask: async () => { throw new Error("offline"); } }), /offline/);
   const quiet = new Date(NOW.getTime() + 13 * 3600000);
   assert.equal(await checkTexts(config, { now: quiet, fetchFn: w.fetchFn, ask }), null, "not at night");
@@ -117,4 +117,30 @@ test("a reply to a number shows the name, and goes back the way they were last r
   heardDoug(config, "yes", Date.now() + 5);
   await text(config, "+17175550123", "On my way", { run, yes: true, now: Date.now() + 10 });
   assert.equal(sent[0][2], "iMessage", "her newest was an iMessage");
+});
+
+test("a text that asks for something becomes a to-do once, even if Doug already read it", opts, async () => {
+  const w = fakeWorld({ ntfy: () => ({}) });
+  const todos = () => w.db.prepare("SELECT title, tags, notes FROM todos WHERE deleted_at IS NULL").all();
+  let asked;
+  const ask = async (_c, { content }) => {
+    asked = JSON.parse(content);
+    return JSON.stringify({ texts: asked.texts.map((t) => ({ id: t.id, important: false, gist: "",
+      todo: /plug/.test(t.text) && !asked.openTodos.includes("Plug Mike's thumb hole") ? "Plug Mike's thumb hole" : "" })) });
+  };
+  const t0 = new Date(NOW.getTime() + 5 * 60000);
+  await checkTexts(config, { now: t0, fetchFn: w.fetchFn, ask });   // catches up on the earlier ones
+  add(20, 1, 1, -4, { text: "Can you plug my thumb hole this week?", read: 1 });
+  copy();
+  assert.equal(await checkTexts(config, { now: t0, fetchFn: w.fetchFn, ask }), "0 new, 0 important, 1 to-do added");
+  assert.deepEqual(todos().map((t) => [t.title, t.tags]), [["Plug Mike's thumb hole", '["from-text"]']]);
+  assert.match(todos()[0].notes, /^From a text from Mike Jones, /);
+  assert.doesNotMatch(todos()[0].notes, /thumb/, "the note doesn't copy the text");
+
+  add(21, 1, 1, -5, { text: "the plug one, not the other ball" });
+  copy();
+  const t1 = new Date(t0.getTime() + 60000);
+  assert.equal(await checkTexts(config, { now: t1, fetchFn: w.fetchFn, ask }), "1 new, 0 important");
+  assert.deepEqual(asked.openTodos, ["Plug Mike's thumb hole"]);
+  assert.equal(todos().length, 1, "the rest of the conversation adds nothing");
 });

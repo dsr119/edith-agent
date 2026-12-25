@@ -21,6 +21,7 @@ import { oneLine, plain, toGlasses } from "../src/display.mjs";
 import { notify } from "../src/notify.mjs";
 import { heardDoug } from "../src/consent.mjs";
 import { handleApp } from "../src/app-api.mjs";
+import { MIRROR_PAGE, readShot, takeShot } from "../src/mirror.mjs";
 
 const ON_IT = "On it. I'll send the answer to your phone.";
 
@@ -157,6 +158,8 @@ export function createBridge(config = loadConfig(), fetchFn = fetch) {
     const t0 = Date.now();
     const authed = () => sameToken(String(req.headers.authorization || "").replace(/^Bearer\s+/i, ""), config.bridge.glassesToken);
     res.on("finish", () => {
+      // The mirror sends a copy on every swipe; only its failures are worth a line.
+      if (String(req.url || "").startsWith("/app/mirror") && res.statusCode < 400) return;
       const auth = req.headers.authorization ? (authed() ? "token ok" : "wrong token") : "no token";
       console.log(`${new Date().toISOString()} ${req.socket.remoteAddress} ${req.method} ${req.url} ${auth} -> ${res.statusCode} (${Date.now() - t0}ms)`);
     });
@@ -174,6 +177,12 @@ export function createBridge(config = loadConfig(), fetchFn = fetch) {
     };
     if (req.method === "OPTIONS") { res.writeHead(204, CORS); return res.end(); }
     if (req.method === "GET" && req.url === "/health") return send(200, { ok: true });
+    // The mirror page itself holds no data: it asks for the glasses code and
+    // then reads /app/mirror with it, like the glasses app does.
+    if (req.method === "GET" && /^\/mirror\/?(\?.*)?$/.test(String(req.url || ""))) {
+      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store", "X-Frame-Options": "DENY" });
+      return res.end(MIRROR_PAGE);
+    }
     if (!authed()) return send(401, { error: { message: "Wrong token" } });
     const path = String(req.url || "").split("?")[0].replace(/\/+$/, "");
     if (path.startsWith("/app/")) {
@@ -184,6 +193,10 @@ export function createBridge(config = loadConfig(), fetchFn = fetch) {
         try { appBody = JSON.parse(raw || "{}"); } catch { return send(400, { error: "Send JSON" }); }
       }
       const query = new URL(String(req.url || ""), "http://bridge").searchParams;
+      if (path === "/app/mirror") {
+        const r = req.method === "POST" ? takeShot(appBody) : await readShot(query.get("after"));
+        return send(r.status, r.json);
+      }
       const r = await handleApp({ config, method: req.method, path, query, body: appBody, fetchFn,
         // Hold-to-talk in the app gets the same agent and the same daily
         // conversation as "Hey Even".

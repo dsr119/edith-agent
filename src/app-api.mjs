@@ -11,6 +11,7 @@
 //   POST /app/ask           { text, location } -> { say, done }, from OpenClaw
 //   GET  /app/screen        the screen EDITH asked for in the last minute
 //   GET  /app/hub?lat=&lon= the hub's home screen: API credits left, weather, open to-dos
+//   /app/texts...           the Texts app: conversations, reply ideas, sending (texts-app.mjs)
 //
 // The app runs in the Even app's web view, so answers carry CORS headers
 // (the bridge adds them) and writes are audited as source "todo-app".
@@ -20,6 +21,7 @@ import { STATUSES, updateTodo } from "./todo.mjs";
 import { currentScreen } from "./screen.mjs";
 import { transcribe } from "./listen.mjs";
 import { hubInfo } from "./hub.mjs";
+import { appChat, appChats, appDraft, appSend, appSuggest } from "./texts-app.mjs";
 
 const nyDate = (now = new Date()) => now.toLocaleDateString("en-CA", { timeZone: "America/New_York" });
 
@@ -76,7 +78,8 @@ export async function appBoard(config, fetchFn = fetch, now = new Date()) {
 }
 
 // Returns { status, json } for an /app path, or null for anything else.
-export async function handleApp({ config, method, path, query = new URLSearchParams(), body, fetchFn = fetch, askAgent, listen = transcribe }) {
+export async function handleApp({ config, method, path, query = new URLSearchParams(), body, fetchFn = fetch, askAgent, listen = transcribe,
+  texts = {} }) {
   if (!path.startsWith("/app/")) return null;
   const started = Date.now();
   try {
@@ -107,6 +110,24 @@ export async function handleApp({ config, method, path, query = new URLSearchPar
     }
     if (method === "GET" && path === "/app/hub") {
       return { status: 200, json: await hubInfo(config, { lat: query.get("lat"), lon: query.get("lon") }, fetchFn) };
+    }
+    if (method === "GET" && path === "/app/texts") {
+      return { status: 200, json: { ...(await appChats(config)), at: new Date().toISOString() } };
+    }
+    if (method === "GET" && path === "/app/texts/chat") {
+      return { status: 200, json: await appChat(config, query.get("id")) };
+    }
+    if (method === "POST" && path === "/app/texts/suggest") {
+      return { status: 200, json: await appSuggest(config, body?.id, { ask: texts.ask }) };
+    }
+    if (method === "POST" && path === "/app/texts/draft") {
+      return { status: 200, json: await appDraft(config, { id: body?.id, text: body?.text }) };
+    }
+    if (method === "POST" && path === "/app/texts/send") {
+      const out = await appSend(config, { token: body?.token }, { send: texts.send });
+      await audit(config, { source: "texts-app", kind: "tool", name: "text send",
+        input: { to: out.name }, output: `Sent to ${out.name}: "${out.text}"`, ms: Date.now() - started }, fetchFn).catch(() => {});
+      return { status: 200, json: out };
     }
     if (method === "GET" && path === "/app/screen") {
       return { status: 200, json: currentScreen(config) };
@@ -139,6 +160,6 @@ export async function handleApp({ config, method, path, query = new URLSearchPar
   } catch (err) {
     await audit(config, { source: "todo-app", kind: "error", name: `${method} ${path}`, input: body?.audio ? { audio: `${body.audio.length} characters` } : body ?? null,
       ok: false, error: err.message, ms: Date.now() - started }, fetchFn).catch(() => {});
-    return { status: /^No to-do/.test(err.message) ? 404 : 502, json: { error: err.message } };
+    return { status: err.status || (/^No to-do/.test(err.message) ? 404 : 502), json: { error: err.message } };
   }
 }

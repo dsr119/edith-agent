@@ -85,10 +85,15 @@ export async function text(config, who, message, { yes = false, run = osascript,
     return `NOT SENT. Read this to Doug and ask for a yes: ${preview}`;
   }
   requireYes(config, [r.number, msg], now);
+  await sendNow(r.number, msg, known.service, run);
+  return `Sent. ${preview}`;
+}
+
+/** Sends one text through Messages. Only call it once Doug has said yes to exactly this. */
+export async function sendNow(number, msg, service, run = osascript) {
   // Someone without an iPhone was last reached by SMS (through Doug's phone), so use that again.
-  await run(SEND, [r.number, msg, known.service && known.service !== "iMessage" ? "SMS" : "iMessage"], 120000)   // the first time, macOS waits for Doug to click OK
+  await run(SEND, [number, msg, service && service !== "iMessage" ? "SMS" : "iMessage"], 120000)   // the first time, macOS waits for Doug to click OK
     .catch((err) => {
       throw new Error(`Messages didn't confirm the send (${err.message}). Tell Doug, and that a permission box may be waiting on the Mac. It may still have gone out, so don't send it again unless he asks`);
     });
-  return `Sent. ${preview}`;
 }

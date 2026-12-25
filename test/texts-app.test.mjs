@@ -61,7 +61,7 @@ test("reply ideas come from a model without tools, given the texts as data", asy
   let seen;
   let checked;
   const ask = async (_c, req) => {
-    if (/second look|states a fact/.test(req.system)) {
+    if (/second look|states a SPECIFIC fact/.test(req.system)) {
       checked = req;
       return JSON.stringify({ checks: [{ index: 0, invents: false }, { index: 1, invents: true }, { index: 2, invents: false }, { index: 3, invents: false }, { index: 4, invents: false }] });
     }
@@ -85,8 +85,12 @@ test("the style notes on the Mac go with the instructions", async () => {
   const config = world();
   writeFileSync(join(config.home, "text-style.md"), "Short, no periods, says Kk");
   let seen;
-  const r = await call(config, "POST", "/app/texts/suggest", { id: "n:Mike Jones" }, { texts: { ask: async (_c, req) => { if (!/states a fact/.test(req.system)) seen = req; return /states a fact/.test(req.system) ? '{"checks":[]}' : '{"replies":["Kk","not much, u?","Busy day. You?"]}'; } } });
+  const r = await call(config, "POST", "/app/texts/suggest", { id: "n:Mike Jones" }, { texts: { ask: async (_c, req) => { if (!/states a SPECIFIC fact/.test(req.system)) seen = req; return /states a SPECIFIC fact/.test(req.system) ? '{"checks":[]}' : '{"replies":["Kk","not much, u?","Busy day. You?"]}'; } } });
   assert.deepEqual(r.json.replies, ["Kk", "not much", "Busy day"], "no tacked-on question back");
+
+  const dup = await call(config, "POST", "/app/texts/suggest", { id: "n:Mike Jones" }, { texts: { ask: async (_c, req) =>
+    /states a SPECIFIC fact/.test(req.system) ? '{"checks":[]}' : '{"replies":["Not much","Nothing much","Kk","Ok","pretty good"]}' } });
+  assert.deepEqual(dup.json.replies, ["Not much", "Kk", "pretty good"], "near-duplicates count once");
   assert.match(seen.system, /Notes on how Doug texts:\nShort, no periods, says Kk/);
 });
 

@@ -86,8 +86,9 @@ Write exactly three replies that sound like Doug typed them himself to this pers
   `(and in "dougElsewhere" when that's thin): his length, his words, his capitals, punctuation and spelling, his tone with this person.
 - Reply 1 is the shortest real answer, 1 to 3 words, the way Doug says yes, no or ok (for example "Yes", "Nope", "Sounds good", "Kk").
 - Replies 2 and 3 are under 40 characters and take a different direction from reply 1 and each other (yes / no / later, or answer / question back).
-- Doug texts short, usually with no period or "!" at the end and no emoji. He never adds a "You?", "Let me know!" or other filler.
-- Never make up a fact only Doug would know (a time, price, place, who's working, what he's doing). If the answer needs one, keep it general or ask back, briefly.`;
+- Doug texts short, usually with no period or "!" at the end and no emoji. Never end a reply with a question back like "u?", "you?" or "wbu", and no "Let me know" or other filler, unless the reply itself is a real question.
+- Never state anything about Doug that the conversation doesn't already say: no time, price, place, who's working, or what he's doing, watching or about to do. If the answer needs one of those, keep it vague ("not much", "busy day") or ask back, briefly.
+- Each reply says one thing: don't mix yes and no in one, and don't bring up an old topic the latest message isn't about.`;
 
 const SUGGEST_SCHEMA = {
   type: "object",
@@ -114,7 +115,9 @@ export async function appSuggest(config, id, { now = new Date(), ask = askModel 
   const style = styleNotes(config);
   const system = style ? `${SUGGEST}\n\nNotes on how Doug texts:\n${style}` : SUGGEST;
   const out = JSON.parse(await ask(config, { system, content, schema: SUGGEST_SCHEMA, maxTokens: 1000 }));
-  const replies = (out.replies || []).map((r) => String(r).replace(/\s+/g, " ").trim()).filter(Boolean).slice(0, 3);
+  // A tacked-on "u?" after a full answer isn't how Doug texts.
+  const tidy = (r) => String(r).replace(/\s+/g, " ").trim().replace(/[\s,.!]+(u|you|wbu|hbu|and u|and you)\?$/i, "").trim();
+  const replies = (out.replies || []).map(tidy).filter(Boolean).slice(0, 3);
   return { replies };
 }
 

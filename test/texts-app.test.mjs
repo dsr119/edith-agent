@@ -75,7 +75,8 @@ test("the style notes on the Mac go with the instructions", async () => {
   const config = world();
   writeFileSync(join(config.home, "text-style.md"), "Short, no periods, says Kk");
   let seen;
-  await call(config, "POST", "/app/texts/suggest", { id: "n:Mike Jones" }, { texts: { ask: async (_c, req) => { seen = req; return '{"replies":["Kk"]}'; } } });
+  const r = await call(config, "POST", "/app/texts/suggest", { id: "n:Mike Jones" }, { texts: { ask: async (_c, req) => { seen = req; return '{"replies":["Kk","not much, u?","Busy day. You?"]}'; } } });
+  assert.deepEqual(r.json.replies, ["Kk", "not much", "Busy day"], "no tacked-on question back");
   assert.match(seen.system, /Notes on how Doug texts:\nShort, no periods, says Kk/);
 });
 

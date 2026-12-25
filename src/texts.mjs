@@ -33,7 +33,7 @@ export function decodeBody(blob) {
   return b.subarray(i, i + n).toString("utf8");
 }
 
-const key = (address) => {
+export const key = (address) => {
   const a = String(address || "").trim().toLowerCase();
   return a.includes("@") ? a : a.replace(/\D/g, "").slice(-10) || a;
 };

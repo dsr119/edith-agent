@@ -26,6 +26,8 @@ const DEFAULTS = {
   // Email (src/mail.mjs). Accounts are added with `edith mail add`, never by hand.
   // apiKey: an Anthropic key; left empty, ANTHROPIC_API_KEY is used.
   mail: { accounts: [], apiKey: "", model: "claude-haiku-5-5", quiet: ["22:00", "07:00"] },
+  // The glasses' Texts app: which model writes reply ideas; empty = mail.model. Opus ("claude-opus-5-6") sounded a bit more like Doug at ~1.4 cents a time; Doug chose Haiku.
+  texts: { replyModel: "" },
   // API credits on the glasses hub. adminKey: an Admin API key (sk-ant-admin…)
   // from the Claude Console, read-only use here. topUpAmount / topUpDate: the
   // last time credits were bought (dollars, YYYY-MM-DD); left = that minus

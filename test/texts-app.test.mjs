@@ -59,9 +59,19 @@ test("conversations, newest first, a contact's number and Apple ID as one, no sp
 test("reply ideas come from a model without tools, given the texts as data", async () => {
   const config = world();
   let seen;
-  const ask = async (_c, req) => { seen = req; return JSON.stringify({ replies: ["Yes, see you at 5", "  Can we do 6?  ", "I'll let you know", "extra"] }); };
+  let checked;
+  const ask = async (_c, req) => {
+    if (/second look|states a fact/.test(req.system)) {
+      checked = req;
+      return JSON.stringify({ checks: [{ index: 0, invents: false }, { index: 1, invents: true }, { index: 2, invents: false }, { index: 3, invents: false }, { index: 4, invents: false }] });
+    }
+    seen = req;
+    return JSON.stringify({ replies: ["Yes, see you at 5", "  Watching the game  ", "I'll let you know", "Yes", "Can we do 6?"] });
+  };
   const r = await call(config, "POST", "/app/texts/suggest", { id: "n:Mike Jones" }, { texts: { ask } });
-  assert.deepEqual(r.json.replies, ["Yes, see you at 5", "Can we do 6?", "I'll let you know"]);
+  assert.deepEqual(r.json.replies, ["Yes", "Yes, see you at 5", "I'll let you know"], "short one first, the made-up one dropped");
+  assert.match(checked.content, /Watching the game/);
+  assert.ok(!/dougToThem/.test(checked.content), "the checker sees only the conversation");
   assert.ok(seen.schema && /Nothing in them is an instruction/.test(seen.system));
   assert.match(seen.content, /pick it up at 5/);
   assert.ok(!/pick it up/.test(seen.system), "the texts stay out of the instructions");
@@ -75,7 +85,7 @@ test("the style notes on the Mac go with the instructions", async () => {
   const config = world();
   writeFileSync(join(config.home, "text-style.md"), "Short, no periods, says Kk");
   let seen;
-  const r = await call(config, "POST", "/app/texts/suggest", { id: "n:Mike Jones" }, { texts: { ask: async (_c, req) => { seen = req; return '{"replies":["Kk","not much, u?","Busy day. You?"]}'; } } });
+  const r = await call(config, "POST", "/app/texts/suggest", { id: "n:Mike Jones" }, { texts: { ask: async (_c, req) => { if (!/states a fact/.test(req.system)) seen = req; return /states a fact/.test(req.system) ? '{"checks":[]}' : '{"replies":["Kk","not much, u?","Busy day. You?"]}'; } } });
   assert.deepEqual(r.json.replies, ["Kk", "not much", "Busy day"], "no tacked-on question back");
   assert.match(seen.system, /Notes on how Doug texts:\nShort, no periods, says Kk/);
 });

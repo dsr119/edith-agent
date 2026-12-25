@@ -13,7 +13,7 @@ const B = { ...A, user: "b@gmail.com" };
 const cfg = (accounts = [A]) => testConfig({ mail: { accounts } });
 const email = (uid, from, subject, extra = {}) => ({ uid, messageId: `<${uid}@x>`, from, address: `${from}@x.com`, subject, at: "2026-12-23T16:50:00.000Z", text: `${subject} body`, ...extra });
 const inbox = (mail, uid = 10) => async () => ({ mark: { validity: "1", uid }, mail, skipped: 0 });
-const sorter = (levels) => async (_c, { content }) => JSON.stringify({ emails: JSON.parse(content).map((m) => ({ id: m.id, level: levels[m.from.split(" ")[0]] || "normal", summary: `about ${m.subject}` })) });
+const sorter = (levels) => async (_c, { content }) => JSON.stringify({ emails: JSON.parse(content).emails.map((m) => ({ id: m.id, level: levels[m.from.split(" ")[0]] || "normal", summary: `about ${m.subject}`, todo: "" })) });
 const pushes = () => { const got = []; return { got, w: fakeWorld({ ntfy: (body, headers) => { got.push(`${headers.Title}|${body}`); return {}; } }) }; };
 
 test("new mail is sorted, only the urgent alerts, junk stays out, bodies aren't kept", async () => {

@@ -1,0 +1,199 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>EDITH glasses mirror</title>
+<style>
+  :root { color-scheme: dark; }
+  body { margin: 0; min-height: 100vh; background: #0b0d0c; color: #b9c4bd; font: 15px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif;
+    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; padding: 16px; box-sizing: border-box; }
+  .lens { background: #000; border: 1px solid #1f2a23; border-radius: 14px; padding: 14px; box-shadow: 0 0 40px rgba(60, 255, 110, .06); }
+  canvas { display: block; width: min(92vw, 1152px); aspect-ratio: 2 / 1; image-rendering: auto; }
+  .bar { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; justify-content: center; }
+  .dot { width: 9px; height: 9px; border-radius: 50%; background: #555; display: inline-block; margin-right: 6px; }
+  .dot.live { background: #3dff6e; box-shadow: 0 0 8px #3dff6e; }
+  .dot.stale { background: #d6a400; }
+  button { background: #18201b; color: #cfe; border: 1px solid #2c3a31; border-radius: 8px; padding: 6px 12px; font: inherit; cursor: pointer; }
+  button:hover { background: #213027; }
+  form { display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; }
+  input { background: #000; color: #cfe; border: 1px solid #2c3a31; border-radius: 8px; padding: 6px 10px; font: inherit; width: 22em; }
+  .small { color: #6f7d74; font-size: 13px; max-width: 46em; text-align: center; }
+</style>
+</head>
+<body>
+  <div class="lens"><canvas id="screen" width="1152" height="576" aria-label="What the glasses show"></canvas></div>
+  <div class="bar"><span><span id="dot" class="dot"></span><span id="status">Connecting…</span></span>
+    <button id="snap" type="button">Save picture</button>
+    <button id="forget" type="button">Change code</button></div>
+  <form id="ask" hidden>
+    <input id="code" type="password" autocomplete="off" placeholder="Glasses code (the one on the phone settings page)">
+    <button type="submit">Show the glasses</button>
+  </form>
+  <p class="small">A live copy of what EDITH draws on your G2, sent by the glasses app while "Mirror the glasses to my computer" is on in its phone settings. Lists move their highlight on the glasses by themselves, so here it can lag a swipe behind; text that scrolls inside its box is shown from the top. Nothing is saved.</p>
+<script>
+"use strict";
+const W = 576, H = 288, S = 2;
+const KEY = "edith-mirror-code";
+const cv = document.getElementById("screen");
+const g = cv.getContext("2d");
+const statusEl = document.getElementById("status"), dot = document.getElementById("dot");
+const FONT = "300 20px 'Helvetica Neue', Helvetica, Arial, sans-serif";
+const LINE = 27;
+let code = localStorage.getItem(KEY) || "";
+let shot = null, seq = null, gotAt = 0, run = 0;
+const pictures = new Map();   // image id -> { data, canvas }
+
+const green = (l) => { l = Math.max(0, Math.min(1, l)); return `rgb(${Math.round(70 * l)},${Math.round(255 * l)},${Math.round(110 * l)})`; };
+const textLevel = (c) => [0.3, 0.5, 0.68, 0.85, 1][Math.max(0, Math.min(4, c ?? 4))];
+const borderLevel = (c) => Math.sqrt(Math.max(1, Math.min(15, c ?? 15)) / 15);
+
+function roundRect(x, y, w, h, r, lw) {
+  g.lineWidth = lw;
+  g.beginPath();
+  g.roundRect(x + lw / 2, y + lw / 2, Math.max(0, w - lw), Math.max(0, h - lw), Math.max(0, r));
+  g.stroke();
+}
+
+function wrap(text, width) {
+  const out = [];
+  for (const para of String(text).split("\n")) {
+    let line = "";
+    for (const word of para.split(/(\s+)/)) {
+      const next = line + word;
+      if (g.measureText(next).width <= width || !line) {
+        if (g.measureText(next).width > width) {   // one long word: break it
+          let part = "";
+          for (const ch of next) { if (g.measureText(part + ch).width > width && part) { out.push(part); part = ""; } part += ch; }
+          line = part;
+        } else line = next;
+      } else { out.push(line.trimEnd()); line = word.trimStart(); }
+    }
+    out.push(line.trimEnd());
+  }
+  return out;
+}
+
+function drawText(b) {
+  const inset = b.border + b.pad;
+  if (b.border) { g.strokeStyle = green(borderLevel(b.borderColor)); roundRect(b.x, b.y, b.w, b.h, b.radius, b.border); }
+  g.save();
+  g.beginPath(); g.rect(b.x + b.border, b.y + b.border, b.w - 2 * b.border, b.h - 2 * b.border); g.clip();
+  g.font = FONT; g.textBaseline = "top"; g.fillStyle = green(textLevel(b.textColor));
+  const lines = wrap(b.content || "", b.w - 2 * inset);
+  lines.forEach((l, i) => g.fillText(l, b.x + inset, b.y + inset + i * LINE + 3));
+  g.restore();
+}
+
+function drawList(b) {
+  const inset = b.border + b.pad, rowH = 40, gap = 4, pitch = rowH + gap;
+  if (b.border) { g.strokeStyle = green(borderLevel(b.borderColor)); roundRect(b.x, b.y, b.w, b.h, b.radius, b.border); }
+  const items = b.items || [];
+  const rows = Math.max(1, Math.floor((b.h - 2 * inset + gap) / pitch));
+  const sel = Math.max(0, Math.min(items.length - 1, b.sel || 0));
+  const first = sel >= rows ? sel - rows + 1 : 0;   // the glasses keep the highlight on screen
+  g.save();
+  g.beginPath(); g.rect(b.x, b.y, b.w, b.h); g.clip();
+  g.font = FONT; g.textBaseline = "middle";
+  for (let i = first; i < items.length && i < first + rows + 1; i++) {
+    const y = b.y + inset + (i - first) * pitch;
+    const on = i === sel && b.capture;
+    const tw = Math.min(b.w - 2 * inset, g.measureText(items[i]).width + 24);
+    if (on && b.selBorder) { g.strokeStyle = green(1); roundRect(b.x + inset, y, tw, rowH, 10, 2); }
+    g.fillStyle = green(on ? 1 : 0.62);
+    g.fillText(items[i], b.x + inset + 12, y + rowH / 2 + 1);
+  }
+  g.restore();
+}
+
+function picture(b, data) {
+  let p = pictures.get(b.id);
+  if (p && p.data === data && p.w === b.w && p.h === b.h) return p.canvas;
+  const raw = atob(data), n = b.w * b.h;
+  const c = document.createElement("canvas"); c.width = b.w; c.height = b.h;
+  const cx = c.getContext("2d"), img = cx.createImageData(b.w, b.h);
+  const packed = raw.length * 2 === n;   // 4-bit, two pixels a byte
+  for (let i = 0; i < n; i++) {
+    let v = packed ? ((raw.charCodeAt(i >> 1) >> (i & 1 ? 0 : 4)) & 15) * 17 : raw.charCodeAt(i) || 0;
+    v = Math.sqrt(Math.round(v / 17) / 15);   // the glasses show 16 greens, the dim ones brighter than linear
+    img.data[i * 4] = 70 * v; img.data[i * 4 + 1] = 255 * v; img.data[i * 4 + 2] = 110 * v; img.data[i * 4 + 3] = 255;
+  }
+  cx.putImageData(img, 0, 0);
+  pictures.set(b.id, { data, w: b.w, h: b.h, canvas: c });
+  return c;
+}
+
+function message(lines) {
+  g.font = FONT; g.textBaseline = "top"; g.fillStyle = green(0.55);
+  lines.forEach((l, i) => g.fillText(l, 24, 110 + i * LINE));
+}
+
+function draw() {
+  g.setTransform(S, 0, 0, S, 0, 0);
+  g.fillStyle = "#000"; g.fillRect(0, 0, W, H);
+  if (!code) return message(["Type the glasses code below."]);
+  if (!shot) return message(["Waiting for the Mac…"]);
+  if (!shot.on) return message(["The mirror is off.", "Switch on \u201cMirror the glasses to my computer\u201d", "in the EDITH settings on your phone."]);
+  if (shot.asleep) return message(["The glasses screen is blank (asleep).", "Touch the glasses to wake it."]);
+  const boxes = [...shot.boxes];
+  if (boxes.some((b) => typeof b.z === "number")) boxes.sort((a, b) => (a.z ?? 0) - (b.z ?? 0));
+  for (const b of boxes) {
+    if (b.kind === "text") drawText(b);
+    else if (b.kind === "list") drawList(b);
+    else if (b.kind === "image" && shot.images[b.id]) {
+      try { g.imageSmoothingEnabled = false; g.drawImage(picture(b, shot.images[b.id]), b.x, b.y, b.w, b.h); } catch { /* a bad picture */ }
+    }
+  }
+}
+
+function setStatus(text, kind) { statusEl.textContent = text; dot.className = `dot ${kind || ""}`; }
+
+function age() {
+  if (!shot) return;
+  if (!shot.on) return setStatus("Mirror off on the phone", "");
+  const s = Math.round(((shot.ageMs || 0) + Date.now() - gotAt) / 1000);
+  const when = s < 5 ? "just now" : s < 90 ? `${s} s ago` : `${Math.round(s / 60)} min ago`;
+  setStatus(`Live · last change ${when}`, s < 120 ? "live" : "stale");
+}
+
+async function poll(mine) {
+  while (mine === run) {
+    try {
+      const res = await fetch(`/app/mirror${seq === null ? "" : `?after=${seq}`}`, { headers: { Authorization: `Bearer ${code}` }, cache: "no-store" });
+      if (res.status === 401) { setStatus("Wrong glasses code", ""); askCode(); return; }
+      if (!res.ok) throw new Error(`Mac said ${res.status}`);
+      const next = await res.json();
+      if (mine !== run) return;
+      if (next.seq !== seq || !shot) { shot = next; seq = next.seq; gotAt = Date.now(); draw(); }
+      else { shot.ageMs = next.ageMs; gotAt = Date.now(); }
+      age();
+    } catch (err) {
+      setStatus(`Can't reach the Mac (${err.message}). Retrying…`, "");
+      await new Promise((r) => setTimeout(r, 3000));
+    }
+  }
+}
+
+function askCode() { document.getElementById("ask").hidden = false; document.getElementById("code").focus(); draw(); }
+function start() { run++; seq = null; shot = null; draw(); if (code) poll(run); else askCode(); }
+
+document.getElementById("ask").addEventListener("submit", (e) => {
+  e.preventDefault();
+  code = document.getElementById("code").value.replace(/\s+/g, "");
+  if (!code) return;
+  localStorage.setItem(KEY, code);
+  document.getElementById("ask").hidden = true;
+  start();
+});
+document.getElementById("forget").addEventListener("click", () => { localStorage.removeItem(KEY); code = ""; run++; askCode(); });
+document.getElementById("snap").addEventListener("click", () => {
+  const a = document.createElement("a");
+  a.download = `glasses-${new Date().toISOString().slice(0, 19).replace(/:/g, "")}.png`;
+  a.href = cv.toDataURL("image/png"); a.click();
+});
+setInterval(age, 1000);
+start();
+</script>
+</body>
+</html>

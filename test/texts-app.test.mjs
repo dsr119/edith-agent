@@ -124,3 +124,27 @@ test("a token older than 5 minutes doesn't send", async () => {
   const d = await appDraft(config, { id: "n:Mike Jones", text: "Hi" }, new Date(NOW - 6 * 60000));
   await assert.rejects(appSend(config, { token: d.token }, { send: async () => assert.fail("sent") }), /out of date/);
 });
+
+test("conversations say whether they're a shop customer's and how long a text has waited", async () => {
+  const { forgetShopPhones } = await import("../src/shop-phones.mjs");
+  forgetShopPhones();
+  const config = world();
+  const fetchFn = async (url) => ({ ok: true, json: async () => (String(url).includes("customer_directory") ? [{ phone: "717-555-0123" }] : [{ phone: null }]) });
+  const { appChats } = await import("../src/texts-app.mjs");
+  const { chats } = await appChats(config, new Date(NOW), { fetchFn });
+  const by = Object.fromEntries(chats.map((c) => [c.name, c]));
+  assert.equal(by["+17175550123"].shop, true);
+  assert.equal(by["Mike Jones"].shop, false);
+  // Mike wrote last (5 minutes ago, after Doug's "Tomorrow"): waiting since then.
+  assert.equal(by["Mike Jones"].waitingSince, new Date(NOW - 5 * 60000).toISOString());
+  assert.equal(by.League.waitingSince, null);
+  forgetShopPhones();
+});
+
+test("waitingSince is the first unanswered text, or null when Doug wrote last", async () => {
+  const { waitingSince } = await import("../src/texts-app.mjs");
+  const t = (me, min) => ({ me, at: new Date(NOW - min * 60000) });
+  assert.equal(waitingSince([t(false, 30), t(true, 20)]), null);
+  assert.equal(waitingSince([t(true, 40), t(false, 30), t(false, 10)]), new Date(NOW - 30 * 60000).toISOString());
+  assert.equal(waitingSince([t(false, 30)]), new Date(NOW - 30 * 60000).toISOString());
+});

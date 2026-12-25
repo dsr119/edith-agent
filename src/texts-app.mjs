@@ -20,6 +20,7 @@ import { join } from "node:path";
 import { askModel } from "./mail.mjs";
 import { sendNow } from "./imessage.mjs";
 import { key, loadTexts } from "./texts.mjs";
+import { shopPhones, tenDigits } from "./shop-phones.mjs";
 
 const DAY = 24 * 3600000;
 const GOOD_FOR_MS = 5 * 60000;
@@ -43,13 +44,25 @@ function conversations(texts) {
 
 const shown = (t) => ({ me: t.me, from: t.me ? "Me" : t.name, text: t.text.slice(0, MAX_TEXT), at: t.at.toISOString() });
 
-export async function appChats(config, now = new Date()) {
+/** When the texts Doug hasn't answered began: the first one after his last reply (null when he wrote last). */
+export function waitingSince(list) {
+  if (!list.length || list.at(-1).me) return null;
+  let i = list.length - 1;
+  while (i > 0 && !list[i - 1].me) i--;
+  return list[i].at.toISOString();
+}
+
+export async function appChats(config, now = new Date(), { fetchFn = fetch } = {}) {
   const { texts, stale } = await loadTexts(config, now);
+  const phones = await shopPhones(config, { fetchFn, now: now.getTime() });
   const chats = [...conversations(texts).entries()].map(([id, list]) => {
     const last = list.at(-1);
     return {
       id, name: last.group ? last.groupName : last.name, group: last.group, canReply: !last.group,
       unread: list.filter((t) => !t.me && !t.read && now - t.at < 7 * DAY).length,
+      // A shop text: the number is a shop customer's (groups never are).
+      shop: !last.group && list.some((t) => !t.address?.includes("@") && phones.has(tenDigits(t.address))),
+      waitingSince: last.group ? null : waitingSince(list),
       last: shown(last),
     };
   }).sort((a, b) => b.last.at.localeCompare(a.last.at)).slice(0, MAX_CHATS);

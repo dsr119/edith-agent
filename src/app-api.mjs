@@ -12,6 +12,7 @@
 //   GET  /app/screen        the screen EDITH asked for in the last minute
 //   GET  /app/hub?lat=&lon= the hub's home screen: API credits left, weather, open to-dos
 //   /app/texts...           the Texts app: conversations, reply ideas, sending (texts-app.mjs)
+//   /app/mail               the Email app and Alerts: the last two days of sorted email (mail-app.mjs)
 //
 // The app runs in the Even app's web view, so answers carry CORS headers
 // (the bridge adds them) and writes are audited as source "todo-app".
@@ -21,6 +22,7 @@ import { STATUSES, updateTodo } from "./todo.mjs";
 import { currentScreen } from "./screen.mjs";
 import { transcribe } from "./listen.mjs";
 import { hubInfo } from "./hub.mjs";
+import { appMail } from "./mail-app.mjs";
 import { appChat, appChats, appDraft, appSend, appSuggest } from "./texts-app.mjs";
 
 const nyDate = (now = new Date()) => now.toLocaleDateString("en-CA", { timeZone: "America/New_York" });
@@ -112,7 +114,10 @@ export async function handleApp({ config, method, path, query = new URLSearchPar
       return { status: 200, json: await hubInfo(config, { lat: query.get("lat"), lon: query.get("lon") }, fetchFn) };
     }
     if (method === "GET" && path === "/app/texts") {
-      return { status: 200, json: { ...(await appChats(config)), at: new Date().toISOString() } };
+      return { status: 200, json: { ...(await appChats(config, new Date(), { fetchFn })), at: new Date().toISOString() } };
+    }
+    if (method === "GET" && path === "/app/mail") {
+      return { status: 200, json: appMail(config) };
     }
     if (method === "GET" && path === "/app/texts/chat") {
       return { status: 200, json: await appChat(config, query.get("id")) };

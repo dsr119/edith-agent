@@ -134,7 +134,8 @@ export async function appSuggest(config, id, { now = new Date(), ask = askModel 
   });
   const style = styleNotes(config);
   const system = style ? `${SUGGEST}\n\nNotes on how Doug texts:\n${style}` : SUGGEST;
-  const out = JSON.parse(await ask(config, { system, content, schema: SUGGEST_SCHEMA, maxTokens: 1000 }));
+  const out = JSON.parse(await ask(config, { system, content, schema: SUGGEST_SCHEMA, maxTokens: 1500,
+    model: config.texts?.replyModel || config.mail.model }));
   // A tacked-on "u?" after a full answer isn't how Doug texts.
   const tidy = (r) => String(r).replace(/\s+/g, " ").trim().replace(/[\s,.!]+(u|you|wbu|hbu|and u|and you)\?$/i, "").trim();
   const ideas = [...new Set((out.replies || []).map(tidy).filter(Boolean))].slice(0, 6);

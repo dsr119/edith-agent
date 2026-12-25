@@ -108,11 +108,11 @@ export async function fetchOne(account, item) {
 // The model that reads them (no tools)
 // ---------------------------------------------------------------------------
 
-export async function askModel(config, { system, content, schema, maxTokens = 8000 }) {
+export async function askModel(config, { system, content, schema, maxTokens = 8000, model }) {
   const { default: Anthropic } = await import("@anthropic-ai/sdk");
   const client = new Anthropic({ ...(config.mail.apiKey ? { apiKey: config.mail.apiKey } : {}), timeout: 60000, maxRetries: 2 });
   const res = await client.messages.create({
-    model: config.mail.model,
+    model: model || config.mail.model,
     max_tokens: maxTokens,
     system,
     messages: [{ role: "user", content }],

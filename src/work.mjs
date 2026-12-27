@@ -21,7 +21,7 @@
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { audit } from "./audit.mjs";
-import { buildTodo, maskSecrets, openTodo, parseTicketEmail } from "./work-tickets.mjs";
+import { buildTodo, maskSecrets, noteTime, openTodo, parseTicketEmail } from "./work-tickets.mjs";
 
 const SOURCE_MAX = 300_000;      // real tickets carry 2-13 MB attachments; the text part comes first
 const NEWEST = 500;              // emails read at most
@@ -374,8 +374,8 @@ const same = (a, b) => lower(a) && lower(a) === lower(b);
 /**
  * What I did on tickets since a time: { since, tickets: [{ id, title, requester, state, did, notes }] }.
  * did: "closed" or "state changed" (a state change made by myName, from the
- * head's From line), "checked off" (on the glasses). notes: Helpdesk notes in
- * that time whose signature holds myName. Reads new mail first, so it works
+ * head's From line), "checked off" (on the glasses). notes: Helpdesk notes
+ * written in that time whose signature holds myName, oldest first. Reads new mail first, so it works
  * with the glasses app closed.
  */
 export async function workSince(config, since, now = new Date(), { box = imapBox, until = null } = {}) {
@@ -386,23 +386,30 @@ export async function workSince(config, since, now = new Date(), { box = imapBox
   const inRange = (t) => t && t >= fromIso && t < end;
   const { events, s } = await loadEvents(config, { fresh: true, box, now });
   const store = readStore(config);
-  const tickets = new Map(buildTodo(events, store.checked).map((t) => [t.id, { t, did: new Set(), notes: [] }]));
+  const tickets = new Map(buildTodo(events, store.checked).map((t) => [t.id, { t, did: new Set(), notes: new Map() }]));
   for (const [id, at] of Object.entries(store.checked)) if (inRange(at)) tickets.get(Number(id))?.did.add("checked off");
   const name = lower(s.myName);
   for (const e of events) {
-    if (!inRange(e.date)) continue;
     const x = tickets.get(e.id);
     if (!x) continue;
-    if (same(e.actor, s.myName) && !e.auto) {
+    // The history, not just the newest note: closing a ticket adds its own note on top of mine.
+    // Told apart by time, since each email spaces the same note a little differently.
+    for (const n of e.notes) {
+      const at = noteTime(n.date);
+      if (name && n.email === s.helpdesk && inRange(at) && lower(n.text).includes(name)) x.notes.set(at, n.text);
+    }
+    if (!inRange(e.date)) continue;
+    // Also under an "Automatic reply" subject: the head still names who changed the state.
+    if (same(e.actor, s.myName)) {
       if (e.kind === "closed") x.did.add("closed");
       else if (e.kind === "updated") x.did.add("state changed");
     }
-    if (name && e.note?.text && lower(e.note.text).includes(name) && !x.notes.includes(e.note.text)) x.notes.push(e.note.text);
   }
   const out = [...tickets.values()]
-    .filter((x) => x.did.size || x.notes.length)
+    .filter((x) => x.did.size || x.notes.size)
     .sort((a, b) => a.t.id - b.t.id)
-    .map(({ t, did, notes }) => ({ id: t.id, title: t.title, requester: t.requester, state: t.state, did: DID.filter((d) => did.has(d)), notes }));
+    .map(({ t, did, notes }) => ({ id: t.id, title: t.title, requester: t.requester, state: t.state, did: DID.filter((d) => did.has(d)),
+      notes: [...notes].sort(([a], [b]) => a.localeCompare(b)).map(([, text]) => text) }));
   return { since: fromIso, tickets: out };
 }
 

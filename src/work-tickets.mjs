@@ -27,7 +27,12 @@ const lines = (text) =>
 /** End of a note: Lansweeper's footer, a quoted Outlook reply, or the next note header. */
 const NOTE_END = /^(\[newlogo|\[Lansweeper|Helpdesk Solution$|Powered By Lansweeper$|_{8,}|From: .*<[^>]+@[^>]+>$|-----Original Message|NOTICE OF CONFIDENTIALITY|Get Outlook for)/i;
 
-function firstNote(ls) {
+// The helpdesk files a person's out-of-office message as a note that starts like this.
+const AWAY = /^Automat(ed|ic) reply\b/i;
+
+/** The note history, newest first, without out-of-office messages. Lansweeper repeats it in every email. */
+function noteHistory(ls) {
+  const out = [];
   for (let i = 0; i < ls.length - 1; i++) {
     const from = ls[i].match(/^From: (.+?) <([^>]+)>$/);
     const date = ls[i + 1].match(/^Date: (.+)$/);
@@ -37,10 +42,18 @@ function firstNote(ls) {
       if (/^\[cid:/.test(ls[j])) continue;
       body.push(ls[j]);
     }
+    if (AWAY.test(body[0] || "")) continue;
     const author = from[1].replace(/^\[Internal\]\s*/, "");
-    return { author, email: from[2].trim().toLowerCase(), date: date[1], text: body.join("\n") };
+    out.push({ author, email: from[2].trim().toLowerCase(), date: date[1], text: maskSecrets(body.join("\n")) });
   }
-  return null;
+  return out;
+}
+
+/** "Mon, 23 Nov 2026 12:40:56 (UTC -05:00)" as an ISO time, or null. */
+export function noteTime(s) {
+  const m = String(s).match(/(\d{1,2} \w{3} \d{4} \d{2}:\d{2}:\d{2}) \(UTC ([+-]\d{2}):?(\d{2})\)/);
+  const t = m && new Date(`${m[1]} ${m[2]}${m[3]}`);
+  return t && !Number.isNaN(t.getTime()) ? t.toISOString() : null;
 }
 
 /**
@@ -98,7 +111,7 @@ export function parseTicketEmail(m, me) {
   const cc = (m.cc || []).map(email);
   // Team-wide notices go to every agent; an email to me alone (or cc) means I'm on the ticket.
   const toMe = [...to, ...cc].some((a) => mine.includes(a)) && to.length < 3;
-  const note = auto ? null : firstNote(ls.slice(start + 1));
+  const notes = noteHistory(ls.slice(start + 1));
 
   return {
     id,
@@ -109,7 +122,8 @@ export function parseTicketEmail(m, me) {
     actor: field("From"),
     type,
     toMe: toMe && kind !== "opened",
-    note: note && { ...note, text: maskSecrets(note.text) },
+    note: auto ? null : notes[0] ?? null,
+    notes,
     auto,
     date: m.date,
     messageId: m.messageId,

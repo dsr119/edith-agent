@@ -269,6 +269,23 @@ test("what I did since a time: closes, state changes, check-offs and my signed n
   assert.equal(r.status, 400);
 });
 
+test("what I did: a note under the closing one counts once, out-of-office messages don't, a close under an auto-reply subject does", async () => {
+  const config = workConfig();
+  const mine = (gap) => `Swapped the fuser.${gap}\nThanks,\n${NAME}`;
+  const history = (gap) => ["### Everything above this line is added to your ticket ###", `From: ${NAME}`, "User: Office Staff", "Hi,", "The state of ticket 3200 was set to Closed.",
+    `From: [Internal] Helpdesk <${HELPDESK}>`, "Date: Wed, 23 Dec 2026 10:05:00 (UTC -05:00)", "Ticket closed", FOOTER,
+    `From: Helpdesk <${HELPDESK}>`, "Date: Wed, 23 Dec 2026 10:00:00 (UTC -05:00)", mine(gap), FOOTER,
+    `From: Helpdesk <${HELPDESK}>`, "Date: Wed, 23 Dec 2026 09:59:00 (UTC -05:00)", `Automated reply:\nI am away.\n${NAME}`, FOOTER,
+    `From: Helpdesk <${HELPDESK}>`, "Date: Mon, 21 Dec 2026 10:00:00 (UTC -05:00)", `An older note.\n${NAME}`, FOOTER].join("\n");
+  const mail = (n, subject, text) => raw({ from: HELPDESK, to: [ME], subject, at: `2026-12-23T15:0${n}:00Z`, text, messageId: `h${n}@example.org` });
+  const box = fakeBox([mail(5, "RE: Automatic reply: [[TIC #3200]] Printer", history("")), mail(6, "RE: [[TIC #3200]] Printer", history("\n\u00a0\n[cid:x]"))]);
+  const { tickets } = await workSince(config, "2026-12-23T05:00:00Z", new Date("2026-12-23T20:00:00Z"), { box });
+  assert.equal(tickets.length, 1);
+  assert.deepEqual(tickets[0].did, ["closed"]);
+  assert.equal(tickets[0].notes.length, 1);
+  assert.match(tickets[0].notes[0], /^Swapped the fuser\./);
+});
+
 test("email me: only ever to the @iu19.org summary address, by SMTP, audited as sent or failed only", async () => {
   const config = workConfig();
   const w = fakeWorld();

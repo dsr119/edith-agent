@@ -21,6 +21,9 @@
 //   edith texts | texts with "Mike" [--about "what time tonight?"] | texts check      (unread texts, one person's, and the timer's look)
 //   edith mail [--hours 24] [--all]     (new email in every account, sorted; read-only)
 //   edith mail read 12 | check | accounts | add <address> [--host ...] | remove <address> | key
+//   edith work connect [clientId tenantId] | status | today | disconnect
+//                                       (IU19 helpdesk tickets; only typed by a person in
+//                                       Terminal, never by EDITH's agent, and never audited)
 //   edith log [--limit 20] [--errors] [--since 2026-12-20]
 //   edith check
 import { readFileSync } from "node:fs";
@@ -39,6 +42,7 @@ import { text as sendText } from "../src/imessage.mjs";
 import { setScreen } from "../src/screen.mjs";
 import { addAccount, checkMail, readMail, recentMail, removeAccount, setKey, speakMail } from "../src/mail.mjs";
 import { checkTexts, textsWith, unreadTexts } from "../src/texts.mjs";
+import { connect as workConnect, disconnect as workDisconnect, nyDate, saveIds, status as workStatus, ticketSummary, workDay } from "../src/work.mjs";
 
 const OPTIONS = {
   location: { type: "string" },
@@ -71,7 +75,11 @@ const readStdin = () => readFileSync(0, "utf8");
 // and the price is gone without an error. These gaps are what that leaves behind.
 const SHELL_ATE_IT = /^\s+\S|\S\s{2,}\S|\s[.,](\s|$)/;
 
-export async function run(argv, { config = loadConfig(), fetchFn = fetch, out = console.log, stdin = readStdin } = {}) {
+const hasTerminal = () => Boolean(process.stdin.isTTY && process.stdout.isTTY);
+
+export async function run(argv, { config = loadConfig(), fetchFn = fetch, out = console.log, stdin = readStdin, tty = hasTerminal(), env = process.env,
+  workDeps = {} } = {}) {
+  if (argv[0] === "work") return runWork(argv.slice(1), { config, fetchFn, out, tty, env, workDeps });
   const { values: o, positionals: typed } = parseArgs({ args: argv, options: OPTIONS, allowPositionals: true });
   const p = typed.map((a) => (a === "-" ? stdin().trim() : a));
   const [cmd, sub, ...rest] = p;
@@ -93,6 +101,51 @@ export async function run(argv, { config = loadConfig(), fetchFn = fetch, out = 
   } catch (err) {
     out(`Error: ${err.message}`);
     await audit(config, { requestId: process.env.EDITH_REQUEST_ID, source: "openclaw", kind: "tool", name: name || "(none)", input, ok: false, error: err.message, ms: Date.now() - started }, fetchFn);
+    return 1;
+  }
+}
+
+// Work Tickets from Terminal. Ticket text was promised to IU19 never to reach an
+// outside AI, so these refuse to run for EDITH's own agent (OpenClaw sets
+// EDITH_REQUEST_ID, and has no terminal), and the audit gets the command and
+// whether it worked, never what it printed.
+async function runWork(args, { config, fetchFn, out, tty, env, workDeps }) {
+  const [sub, ...rest] = args;
+  const name = `work ${["connect", "status", "today", "disconnect"].includes(sub) ? sub : "?"}`;
+  const started = Date.now();
+  const log = (ok) => audit(config, { source: "cli", kind: "tool", agent: "person", name, input: null, output: null, ok,
+    error: ok ? null : "failed", ms: Date.now() - started }, fetchFn).catch(() => {});
+  if (!tty || env.EDITH_REQUEST_ID) {
+    out("Error: edith work only runs when typed in Terminal on the Mac by a person, not by EDITH.");
+    await log(false);
+    return 1;
+  }
+  try {
+    switch (sub) {
+      case "connect": {
+        if (rest.length === 1 || rest.length > 2) throw new Error("Usage: edith work connect [clientId tenantId]");
+        if (rest.length === 2) saveIds(config, rest[0], rest[1]);
+        const me = await workConnect(config, { fetchFn, say: out, ...workDeps });
+        out(`Connected: ${me.name ? `${me.name} <${me.mail}>` : me.mail}'s mailbox.`);
+        break;
+      }
+      case "status":
+        out(await workStatus(config, { fetchFn }));
+        break;
+      case "today":
+        out(ticketSummary((await workDay(config, nyDate(), new Date(), { fetchFn })).tickets, "today").text.trim());
+        break;
+      case "disconnect":
+        out(await workDisconnect(config));
+        break;
+      default:
+        throw new Error("Try: edith work connect [clientId tenantId], status, today, disconnect");
+    }
+    await log(true);
+    return 0;
+  } catch (err) {
+    out(`Error: ${err.work || /^(Usage|Try): /.test(err.message) ? err.message : "something went wrong"}`);
+    await log(false);
     return 1;
   }
 }
@@ -134,7 +187,7 @@ async function dispatch(cmd, sub, rest, o, config, fetchFn) {
       return check(config, fetchFn);
     case undefined:
     case "help":
-      return "Commands: shop, spec, show, briefing, mail, text, texts, todo, project, notify, log, check. See the top of bin/edith.mjs.";
+      return "Commands: shop, spec, show, briefing, mail, text, texts, todo, project, notify, log, check (and, in Terminal only, work). See the top of bin/edith.mjs.";
     default:
       throw new Error(`Unknown command "${cmd}". Try: shop, spec, show, briefing, mail, text, texts, todo, project, notify, log, check`);
   }

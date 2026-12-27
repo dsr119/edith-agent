@@ -12,6 +12,13 @@
     "server": "https://ntfy.sh",
     "topic": "edith-PASTE-A-LONG-RANDOM-STRING"
   },
+  "work": {
+    "clientId": "ENTRA APP (CLIENT) ID FROM IU19 (edith work connect saves it)",
+    "tenantId": "IU19's TENANT ID (never common)",
+    "helpdesk": "helpdesk@iu19.org",
+    "replies": true,
+    "days": 30
+  },
   "bridge": {
     "host": "YOUR MAC'S TAILSCALE IP (100.x.y.z)",
     "port": 8790,

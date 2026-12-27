@@ -21,9 +21,10 @@
 //   edith texts | texts with "Mike" [--about "what time tonight?"] | texts check      (unread texts, one person's, and the timer's look)
 //   edith mail [--hours 24] [--all]     (new email in every account, sorted; read-only)
 //   edith mail read 12 | check | accounts | add <address> [--host ...] | remove <address> | key
-//   edith work connect [clientId tenantId] | status | today | disconnect
-//                                       (IU19 helpdesk tickets; only typed by a person in
-//                                       Terminal, never by EDITH's agent, and never audited)
+//   edith work connect <address> [--host ...] | status | today | disconnect
+//                                       (IU19 helpdesk tickets from their own mailbox; only typed
+//                                       by a person in Terminal, never by EDITH's agent, and
+//                                       what it prints is never audited)
 //   edith log [--limit 20] [--errors] [--since 2026-12-20]
 //   edith check
 import { readFileSync } from "node:fs";
@@ -40,9 +41,9 @@ import { lookupSpec } from "../src/spec.mjs";
 import { sendBriefing } from "../src/briefing.mjs";
 import { text as sendText } from "../src/imessage.mjs";
 import { setScreen } from "../src/screen.mjs";
-import { addAccount, checkMail, readMail, recentMail, removeAccount, setKey, speakMail } from "../src/mail.mjs";
+import { addAccount, checkMail, hostFor, readMail, recentMail, removeAccount, setKey, speakMail } from "../src/mail.mjs";
 import { checkTexts, textsWith, unreadTexts } from "../src/texts.mjs";
-import { connect as workConnect, disconnect as workDisconnect, nyDate, saveIds, status as workStatus, ticketSummary, workDay } from "../src/work.mjs";
+import { connect as workConnect, disconnect as workDisconnect, nyDate, status as workStatus, ticketSummary, workDay } from "../src/work.mjs";
 
 const OPTIONS = {
   location: { type: "string" },
@@ -78,8 +79,8 @@ const SHELL_ATE_IT = /^\s+\S|\S\s{2,}\S|\s[.,](\s|$)/;
 const hasTerminal = () => Boolean(process.stdin.isTTY && process.stdout.isTTY);
 
 export async function run(argv, { config = loadConfig(), fetchFn = fetch, out = console.log, stdin = readStdin, tty = hasTerminal(), env = process.env,
-  workDeps = {} } = {}) {
-  if (argv[0] === "work") return runWork(argv.slice(1), { config, fetchFn, out, tty, env, workDeps });
+  workDeps = {}, askPassword = askHidden } = {}) {
+  if (argv[0] === "work") return runWork(argv.slice(1), { config, fetchFn, out, tty, env, workDeps, askPassword });
   const { values: o, positionals: typed } = parseArgs({ args: argv, options: OPTIONS, allowPositionals: true });
   const p = typed.map((a) => (a === "-" ? stdin().trim() : a));
   const [cmd, sub, ...rest] = p;
@@ -109,8 +110,10 @@ export async function run(argv, { config = loadConfig(), fetchFn = fetch, out = 
 // outside AI, so these refuse to run for EDITH's own agent (OpenClaw sets
 // EDITH_REQUEST_ID, and has no terminal), and the audit gets the command and
 // whether it worked, never what it printed.
-async function runWork(args, { config, fetchFn, out, tty, env, workDeps }) {
-  const [sub, ...rest] = args;
+async function runWork(args, { config, fetchFn, out, tty, env, workDeps, askPassword }) {
+  const hostAt = args.indexOf("--host");
+  const host = hostAt >= 0 ? args[hostAt + 1] : undefined;
+  const [sub, ...rest] = hostAt >= 0 ? [...args.slice(0, hostAt), ...args.slice(hostAt + 2)] : args;
   const name = `work ${["connect", "status", "today", "disconnect"].includes(sub) ? sub : "?"}`;
   const started = Date.now();
   const log = (ok) => audit(config, { source: "cli", kind: "tool", agent: "person", name, input: null, output: null, ok,
@@ -123,23 +126,22 @@ async function runWork(args, { config, fetchFn, out, tty, env, workDeps }) {
   try {
     switch (sub) {
       case "connect": {
-        if (rest.length === 1 || rest.length > 2) throw new Error("Usage: edith work connect [clientId tenantId]");
-        if (rest.length === 2) saveIds(config, rest[0], rest[1]);
-        const me = await workConnect(config, { fetchFn, say: out, ...workDeps });
-        out(`Connected: ${me.name ? `${me.name} <${me.mail}>` : me.mail}'s mailbox.`);
+        if (rest.length !== 1 || (hostAt >= 0 && !host)) throw new Error("Usage: edith work connect <address> [--host <IMAP server>]");
+        const password = await askPassword(`App password for ${rest[0]}: `);
+        out(await workConnect(config, { address: rest[0], host, password }, { hostFor, ...workDeps }));
         break;
       }
       case "status":
-        out(await workStatus(config, { fetchFn }));
+        out(await workStatus(config, workDeps));
         break;
       case "today":
-        out(ticketSummary((await workDay(config, nyDate(), new Date(), { fetchFn })).tickets, "today").text.trim());
+        out(ticketSummary((await workDay(config, nyDate(), new Date(), workDeps)).tickets, "today").text.trim());
         break;
       case "disconnect":
-        out(await workDisconnect(config));
+        out(workDisconnect(config));
         break;
       default:
-        throw new Error("Try: edith work connect [clientId tenantId], status, today, disconnect");
+        throw new Error("Try: edith work connect <address> [--host ...], status, today, disconnect");
     }
     await log(true);
     return 0;

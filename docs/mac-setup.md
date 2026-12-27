@@ -273,24 +273,26 @@ the last top-up minus what's been spent since (Anthropic's spend numbers run
 
 ### Work Tickets (IU19 helpdesk, on the glasses)
 
-The glasses' Work Tickets app reads your IU19 helpdesk email through the Mac.
-It needs an app registration that IU19's Microsoft admin makes and approves
-(a public client, redirect `http://localhost`, delegated User.Read, Mail.Read,
-Mail.Send, offline_access). Ask them for its **client ID** and IU19's **tenant ID**.
+The glasses' Work Tickets app reads IU19 helpdesk email that is forwarded to a
+mailbox used only for that (a new Gmail with an app password). Forward or
+redirect the helpdesk's email to it from your IU19 mailbox.
 
 1. In Terminal on the Mac (it refuses to run for EDITH itself):
-   `edith work connect <clientId> <tenantId>`
-   The browser opens; sign in with your work account. It prints whose mailbox it is.
+   `edith work connect <that address>` and type the app password when asked.
+   Not Gmail? Add `--host <its IMAP server>`.
 2. Check: `edith work status`, and `edith work today` lists today's ticket work.
-3. Restart the bridge: `launchctl kickstart -k gui/$(id -u)/com.edith.bridge`.
+3. If your IU19 address or name differs from the defaults, set
+   `"work": { "me": "...", "myName": "...", "summaryTo": "..." }` in config.json.
+4. Restart the bridge: `launchctl kickstart -k gui/$(id -u)/com.edith.bridge`.
 
-What stays where (promised to IU19): the Mac keeps only the sign-in and the
-ticket numbers you checked off or replied on, with times (`~/.edith/work.json`).
-Ticket text stays in memory, never goes to EDITH's AI, ntfy, the log or any
-cloud service, and spoken replies are heard by the Mac's own Whisper. Replies
-go only after you press Send on the glasses. `"work": { "replies": false }` in
-config.json turns replies and the summary email off. `edith work disconnect`
-signs out.
+What stays where (promised to IU19): the mailbox is only read (nothing is
+marked, moved or deleted), and it is never one of `edith mail`'s accounts,
+whose email goes to an AI model. The Mac keeps the mailbox password in
+config.json and the ticket numbers you checked off, with times
+(`~/.edith/work.json`). Ticket text stays in memory and never goes to EDITH's
+AI, ntfy, the log or any cloud service. Passwords written in a ticket show as
+•••• (best effort). The summary email only goes to your @iu19.org address.
+No replies to tickets from the glasses for now. `edith work disconnect` signs out.
 
 ## If something's off
 

@@ -14,9 +14,8 @@
 //   GET  /app/hub?lat=&lon= the hub's home screen: API credits left, weather, open to-dos
 //   /app/texts...           the Texts app: conversations, reply ideas, sending (texts-app.mjs)
 //   /app/mail               the Email app and Alerts: the last two days of sorted email (mail-app.mjs)
-//   GET  /app/work[?fresh=1] Work Tickets: { connected, replies, at, stale?, problem?, mine, queue } (work.mjs)
+//   GET  /app/work[?fresh=1] Work Tickets: { connected, at, stale?, problem?, mine, queue } (work.mjs)
 //   POST /app/work/check    { id, undo } checks a ticket off (or back on)
-//   POST /app/work/reply    { id, messageId, text } replies on the ticket's email (a confirmed press only)
 //   GET  /app/work/day?date=YYYY-MM-DD  what Doug did on tickets that New York day
 //
 // Work Tickets text never goes into the audit log: those calls audit the
@@ -32,7 +31,7 @@ import { transcribe } from "./listen.mjs";
 import { speak as sayAloud } from "./speak.mjs";
 import { hubInfo } from "./hub.mjs";
 import { appMail } from "./mail-app.mjs";
-import { appWork, checkOff, reply as workReply, safeError, workDay } from "./work.mjs";
+import { appWork, checkOff, safeError, workDay } from "./work.mjs";
 import { appChat, appChats, appDraft, appSend, appSuggest } from "./texts-app.mjs";
 
 const nyDate = (now = new Date()) => now.toLocaleDateString("en-CA", { timeZone: "America/New_York" });
@@ -90,29 +89,23 @@ export async function appBoard(config, fetchFn = fetch, now = new Date()) {
 }
 
 // Work Tickets, kept apart from the catch below, which audits the request body:
-// a reply's words must never reach the audit log.
-async function handleWork({ config, method, path, query, body, fetchFn }) {
+// nothing from a ticket may reach the audit log, only its number and the outcome.
+async function handleWork({ config, method, path, query, body, fetchFn, work = {} }) {
   const started = Date.now();
   const id = Number.isInteger(Number(body?.id)) ? Number(body.id) : null;
   const note = (name, ok, output, error) => audit(config, { source: "work-app", kind: ok ? "tool" : "error", name,
     input: id === null ? null : { id }, output, ok, error, ms: Date.now() - started }, fetchFn).catch(() => {});
-  const name = method === "POST" && path === "/app/work/check" ? (body?.undo ? "work uncheck" : "work check")
-    : method === "POST" && path === "/app/work/reply" ? "work reply" : `${method} ${path}`;
+  const name = method === "POST" && path === "/app/work/check" ? (body?.undo ? "work uncheck" : "work check") : `${method} ${path}`;
   try {
     if (method === "GET" && path === "/app/work") {
-      return { status: 200, json: await appWork(config, { fresh: query.get("fresh") === "1", fetchFn }) };
+      return { status: 200, json: await appWork(config, { fresh: query.get("fresh") === "1", ...work }) };
     }
     if (method === "GET" && path === "/app/work/day") {
-      return { status: 200, json: await workDay(config, query.get("date") || undefined, new Date(), { fetchFn }) };
+      return { status: 200, json: await workDay(config, query.get("date") || undefined, new Date(), work) };
     }
     if (method === "POST" && path === "/app/work/check") {
       const out = await checkOff(config, { id: body?.id, undo: body?.undo === true });
       await note(name, true, "ok");
-      return { status: 200, json: out };
-    }
-    if (method === "POST" && path === "/app/work/reply") {
-      const out = await workReply(config, { id: body?.id, messageId: body?.messageId, text: body?.text }, { fetchFn });
-      await note(name, true, "sent");
       return { status: 200, json: out };
     }
     return { status: 404, json: { error: "No such app endpoint" } };
@@ -125,9 +118,9 @@ async function handleWork({ config, method, path, query, body, fetchFn }) {
 // Returns { status, json } for an /app path, or null for anything else.
 // listenLocal: always the Mac's own Whisper (see /app/listen).
 export async function handleApp({ config, method, path, query = new URLSearchParams(), body, fetchFn = fetch, askAgent, listen = transcribe, listenLocal = transcribe,
-  speak = sayAloud, texts = {} }) {
+  speak = sayAloud, texts = {}, work = {} }) {
   if (!path.startsWith("/app/")) return null;
-  if (path === "/app/work" || path.startsWith("/app/work/")) return handleWork({ config, method, path, query, body, fetchFn });
+  if (path === "/app/work" || path.startsWith("/app/work/")) return handleWork({ config, method, path, query, body, fetchFn, work });
   const started = Date.now();
   try {
     if (method === "GET" && path === "/app/todos") {
@@ -193,9 +186,10 @@ export async function handleApp({ config, method, path, query = new URLSearchPar
     }
     if (method === "POST" && path === "/app/listen") {
       if (typeof body?.audio !== "string" || !body.audio) return { status: 400, json: { error: "Send { audio }" } };
-      // { local: true } is a work ticket reply. IU19 was promised those are only
-      // ever transcribed by the Mac's own Whisper, so they skip `listen` (which
-      // may become a faster cloud transcriber) and always use listenLocal.
+      // { local: true }: words about work tickets (spoken replies, if they come
+      // back). IU19 was promised those are only ever transcribed by the Mac's own
+      // Whisper, so they skip `listen` (which may become a faster cloud
+      // transcriber) and always use listenLocal.
       const hear = body.local === true ? listenLocal : listen;
       return { status: 200, json: { heard: await hear(config, Buffer.from(body.audio, "base64")) } };
     }

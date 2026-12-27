@@ -38,11 +38,14 @@ const DEFAULTS = {
   // last time credits were bought (dollars, YYYY-MM-DD); left = that minus
   // what's been spent since.
   anthropic: { adminKey: "", topUpAmount: 0, topUpDate: "" },
-  // Work Tickets (src/work.mjs): Doug's IU19 helpdesk tickets from his own work
-  // mailbox. clientId / tenantId: the Entra app IU19 registered (set by
-  // `edith work connect <clientId> <tenantId>`). replies: false drops Mail.Send,
-  // so no ticket replies and no summary email. days: how far back to read.
-  work: { clientId: "", tenantId: "", helpdesk: "helpdesk@iu19.org", replies: true, days: 30 },
+  // Work Tickets (src/work.mjs): a mailbox only for forwarded IU19 helpdesk
+  // email, read-only over IMAP. address / host / password are set by
+  // `edith work connect <address>`, never by hand, and it must not be one of
+  // mail.accounts (those go to an AI model). me / myName: Doug at IU19, to tell
+  // his forwards and his own changes. summaryTo: where the summary email goes
+  // (an @iu19.org address only). days: how far back to read.
+  work: { address: "", host: "", password: "", me: "dsmith@iu19.org", myName: "Doug Smith", helpdesk: "helpdesk@iu19.org",
+    summaryTo: "dsmith@iu19.org", days: 30 },
   // Hub weather when the phone doesn't share where it is.
   weather: { lat: null, lon: null },
   bridge: {

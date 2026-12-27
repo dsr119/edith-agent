@@ -1,14 +1,15 @@
-// Work Tickets on the Mac, against a fake Microsoft. Every ticket, name and
+// Work Tickets on the Mac, against a fake mailbox. Every ticket, name and
 // address here is made up: this repo may be public.
-import { test, beforeEach } from "node:test";
+import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { buildTodo, openTodo, parseTicketEmail } from "../src/work-tickets.mjs";
+import { buildTodo, maskSecrets, parseTicketEmail } from "../src/work-tickets.mjs";
 import {
-  accessToken, appWork, checkOff, connect, disconnect, escapeHtml, EXPIRED, forget, NOT_CONNECTED, nyMidnight,
-  readStore, reply, sendSelf, status, ticketSummary, workDay, workSince,
+  appWork, checkOff, connect, disconnect, forget, forwardBlock, forwardDate, NOT_CONNECTED, nyMidnight, original,
+  readStore, sendSelf, settings, smtpHost, status, ticketSummary, workDay, WorkError, workSince,
 } from "../src/work.mjs";
+import { addAccount } from "../src/mail.mjs";
 import { handleApp } from "../src/app-api.mjs";
 import { run } from "../bin/edith.mjs";
 import { fakeWorld, testConfig } from "./helpers.mjs";
@@ -16,82 +17,84 @@ import { fakeWorld, testConfig } from "./helpers.mjs";
 const ME = "pat.tech@example.org";
 const NAME = "Pat Tech";
 const HELPDESK = "helpdesk@example.org";
-const TEAM = [ME, "agent1@example.org", "agent2@example.org", "agent3@example.org"];
+const BOX = "tickets-box@example.org";
+const SUMMARY_TO = "summary-test@iu19.org";
+const TEAM = [ME, "agent1@example.org", "agent2@example.org", "agent3@example.org", "agent4@example.org", "agent5@example.org"];
 const FOOTER = "[newlogo.jpg]\n[Lansweeper.png]\nHelpdesk Solution\nPowered By Lansweeper";
 const SECRET_NOTE = "Zebra-violet-42 is the made-up secret ticket text";
 
-// One helpdesk email in Lansweeper's format, as Graph returns it.
-function graphMail({ id, title, at, event, requester = "Sample Teacher", actor = requester, note = "It won't turn on.", noteBy = requester,
-  noteEmail = "teacher@example.org", team = false, from = HELPDESK, msg }) {
+/** The body Lansweeper writes for one event. */
+function helpdeskText({ id, event, requester = "Sample Teacher", actor = requester, note = "It won't turn on.", noteBy = "Helpdesk", noteEmail = HELPDESK }) {
   const line = event === "opened"
     ? `${actor} opened ticket ${id} under the type IT Support.\nWe would like to notify you and the other agents of your team that this ticket is currently unassigned.`
     : event === "Closed" ? `The state of ticket ${id} was set to Closed.`
       : `${actor} updated ticket ${id}. The state is currently set to ${event}.`;
-  const text = ["### Everything above this line is added to your ticket ###", `From: ${actor}`, `User: ${requester}`, "Hi,", line,
+  return ["### Everything above this line is added to your ticket ###", `From: ${actor}`, `User: ${requester}`, "Hi,", line,
     "To respond, answer to this email or log in to the helpdesk.", `From: ${noteBy} <${noteEmail}>`, "Date: Wed, 23 Dec 2026 08:38:54 (UTC -05:00)",
     note, FOOTER].join("\n");
-  const to = team || event === "opened" ? TEAM : [ME];
-  return {
-    id: msg || `msg-${id}-${at}`, subject: `${event === "opened" ? "" : "RE: "}[[TIC #${id}]] ${title}`,
-    from: { emailAddress: { address: from } },
-    toRecipients: to.map((address) => ({ emailAddress: { address } })), ccRecipients: [],
-    receivedDateTime: at, body: { contentType: "text", content: text },
-  };
 }
 
-const MAILS = [
-  graphMail({ id: 3101, title: "Laptop won't power on", at: "2026-12-23T14:00:00Z", event: "opened" }),
-  graphMail({ id: 3101, title: "Laptop won't power on", at: "2026-12-23T15:00:00Z", event: "In Progress", actor: NAME, note: SECRET_NOTE, noteBy: NAME, noteEmail: ME }),
-  graphMail({ id: 3102, title: "Room 12 projector", at: "2026-12-23T16:00:00Z", event: "opened", requester: "Test Person" }),
-  graphMail({ id: 3090, title: "Printer offline", at: "2026-12-22T15:00:00Z", event: "In Progress", requester: "Office Staff" }),
-  graphMail({ id: 3085, title: "Voicemail reset", at: "2026-12-23T13:00:00Z", event: "Closed", requester: "Another User", actor: NAME }),
-  { ...graphMail({ id: 3999, title: "Not from the helpdesk", at: "2026-12-23T13:00:00Z", event: "opened", from: "someone@example.org" }) },
+const rfcDate = (iso) => new Date(iso).toUTCString().replace("GMT", "+0000");
+
+/** A raw RFC 822 email. attach: bytes of a fake attachment after the text part. */
+function raw({ from, to = [], cc = [], subject, at, text, html, messageId, attach = 0 }) {
+  const head = [`From: ${from}`, `To: ${to.join(", ")}`, ...(cc.length ? [`Cc: ${cc.join(", ")}`] : []), `Subject: ${subject}`,
+    `Date: ${rfcDate(at)}`, ...(messageId ? [`Message-ID: <${messageId}>`] : []), "MIME-Version: 1.0"];
+  const part = html ? ["Content-Type: text/html; charset=utf-8", "Content-Transfer-Encoding: 8bit", "", html]
+    : ["Content-Type: text/plain; charset=utf-8", "Content-Transfer-Encoding: 8bit", "", text];
+  if (!attach) return [...head, ...part].join("\r\n");
+  const b64 = Buffer.alloc(attach, 7).toString("base64").replace(/.{76}/g, "$&\r\n");
+  return [...head, 'Content-Type: multipart/mixed; boundary="XX"', "", "--XX", ...part, "--XX",
+    'Content-Type: image/png; name="photo.png"', "Content-Transfer-Encoding: base64", "", b64, "--XX--"].join("\r\n");
+}
+
+/** Shape (a): redirected, the helpdesk is the sender. */
+function redirected(o) {
+  const to = o.team || o.event === "opened" ? TEAM : [ME];
+  return raw({ from: `IU19 Helpdesk <${HELPDESK}>`, to, subject: `${o.event === "opened" ? "" : "RE: "}[[TIC #${o.id}]] ${o.title}`, at: o.at,
+    text: helpdeskText(o), messageId: o.messageId ?? `m-${o.id}-${o.at}@example.org`, attach: o.attach });
+}
+
+/** Shape (b): Doug forwarded it (Outlook's block), as plain text or HTML only. */
+function forwarded(o, { html = false } = {}) {
+  const sent = new Date(o.at).toLocaleString("en-US", { timeZone: "America/New_York", weekday: "long", month: "long", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit" })
+    .replace(" at ", " ");
+  const subject = `${o.event === "opened" ? "" : "RE: "}[[TIC #${o.id}]] ${o.title}`;
+  const to = (o.event === "opened" ? TEAM : [ME]).map((a) => (a === ME ? `${NAME} <${ME}>` : a)).join("; ");
+  const lines = ["", "________________________________", `From: IU19 Helpdesk <${HELPDESK}<mailto:${HELPDESK}>>`, `Sent: ${sent}`, `To: ${to}`, `Subject: ${subject}`, "", ...helpdeskText(o).split("\n")];
+  return raw({ from: `${NAME} <${o.outer || ME}>`, to: [BOX], subject: `FW: ${subject}`, at: new Date(Date.parse(o.at) + 60000).toISOString(),
+    messageId: `fw-${o.id}-${o.at}@example.org`,
+    ...(html ? { html: lines.map((l) => `<p>${l.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")}</p>`).join("\n") } : { text: lines.join("\n") }) });
+}
+
+const TICKETS = [
+  { id: 3101, title: "Laptop won't power on", at: "2026-12-23T14:00:00Z", event: "opened" },
+  { id: 3101, title: "Laptop won't power on", at: "2026-12-23T15:00:00Z", event: "In Progress", actor: NAME, note: `${SECRET_NOTE}\nThanks,\n${NAME}` },
+  { id: 3102, title: "Room 12 projector", at: "2026-12-23T16:00:00Z", event: "opened", requester: "Test Person" },
+  { id: 3090, title: "Printer offline", at: "2026-12-22T15:00:00Z", event: "In Progress", requester: "Office Staff" },
+  { id: 3085, title: "Voicemail reset", at: "2026-12-23T13:00:00Z", event: "Closed", requester: "Another User", actor: NAME },
 ];
 
-/** A fake Microsoft: sign-in, Graph's mailbox (in two pages), reply and sendMail. */
-function fakeMicrosoft({ mails = MAILS, refreshError = null, rotate = true, slowSend = false } = {}) {
-  const w = fakeWorld();
-  const seen = { token: [], graph: [], replies: [], sent: [] };
-  let n = 0;
-  const json = (status, obj) => new Response(JSON.stringify(obj), { status, headers: { "Content-Type": "application/json" } });
-  const outer = w.fetchFn;
-  w.fetchFn = async (url, init = {}) => {
-    const u = String(url);
-    if (u.startsWith("https://login.microsoftonline.com/")) {
-      const f = Object.fromEntries(new URLSearchParams(init.body));
-      seen.token.push({ url: u, ...f });
-      if (refreshError && f.grant_type === "refresh_token") return json(400, { error: refreshError, error_description: `AADSTS: ${SECRET_NOTE}` });
-      n++;
-      return json(200, { access_token: `at-${n}`, expires_in: 3600, ...(rotate || f.grant_type !== "refresh_token" ? { refresh_token: `rt-${n}` } : {}) });
-    }
-    if (u.startsWith("https://graph.microsoft.com/")) {
-      seen.graph.push({ url: u, method: init.method || "GET", auth: init.headers?.Authorization, body: init.body });
-      if (u.includes("/me?")) return json(200, { displayName: NAME, mail: ME });
-      if (u.includes("/reply")) {
-        if (slowSend) { const e = new Error("timed out"); e.name = "TimeoutError"; throw e; }
-        seen.replies.push({ url: u, body: JSON.parse(init.body) });
-        return new Response(null, { status: 202 });
-      }
-      if (u.endsWith("/me/sendMail")) { seen.sent.push(JSON.parse(init.body)); return new Response(null, { status: 202 }); }
-      if (u.includes("/me/messages")) {
-        const page = u.includes("skip=2") ? 1 : 0;
-        const value = page ? mails.slice(2) : mails.slice(0, 2);
-        return json(200, { value, ...(page ? {} : { "@odata.nextLink": "https://graph.microsoft.com/v1.0/me/messages?$skip=2" }) });
-      }
-      return json(404, { error: { code: "NotFound", message: SECRET_NOTE } });
-    }
-    return outer(url, init);
+/** A fake read-only mailbox: messages by UID, cut to 300 KB like the real read. */
+function fakeBox(sources, { validity = "1", spam = 0, password = "app pass" } = {}) {
+  const box = {
+    calls: [], validity, spam, items: sources.map((source, i) => ({ uid: i + 1, source })),
+    add(source) { box.items.push({ uid: box.items.length + 1, source }); },
+    async read(s, { validity: v, after }) {
+      box.calls.push({ validity: v, after });
+      const full = v !== box.validity;
+      return { validity: box.validity, full, spam: box.spam,
+        messages: box.items.filter((m) => full || m.uid > after).map((m) => ({ uid: m.uid, source: Buffer.from(m.source).subarray(0, 300000) })) };
+    },
+    async check(s) { if (s.password !== password) throw new WorkError("The work mailbox refused the password. Run edith work connect again.", 401); return true; },
   };
-  return { ...w, seen };
+  return box;
 }
 
 function workConfig(overrides = {}) {
-  const config = testConfig({ work: { clientId: "client-abc", tenantId: "tenant-xyz", helpdesk: HELPDESK, replies: true, days: 30, ...overrides } });
-  return config;
-}
-
-function signedIn(config) {
-  writeFileSync(join(config.home, "work.json"), JSON.stringify({ refreshToken: "rt-0", checked: {}, replied: {} }), { mode: 0o600 });
+  const config = testConfig({ work: { address: BOX, host: "imap.example.org", password: "app pass", me: ME, myName: NAME, helpdesk: HELPDESK,
+    summaryTo: SUMMARY_TO, days: 30, ...overrides } });
+  forget(config);
   return config;
 }
 
@@ -101,255 +104,194 @@ const noTicketText = (s) => {
   for (const bad of [SECRET_NOTE, "Laptop", "projector", "Sample Teacher", "Printer"]) assert.ok(!t.includes(bad), `found "${bad}" in ${t.slice(0, 300)}`);
 };
 
-beforeEach(() => {});
-
-test("the ported parser and list match the glasses app's", () => {
-  const mails = MAILS.filter((m) => m.from.emailAddress.address === HELPDESK).map((m) => ({ messageId: m.id, subject: m.subject, from: HELPDESK, to: m.toRecipients.map((r) => r.emailAddress.address), cc: [],
-    date: m.receivedDateTime, text: m.body.content }));
-  const events = mails.map((m) => parseTicketEmail(m, ME)).filter(Boolean);
-  assert.equal(events.length, 5);
-  const t = buildTodo(events, {});
-  const { mine, queue } = openTodo(t, NOW);
-  assert.deepEqual(mine.map((x) => x.id), [3101, 3090]);
-  assert.deepEqual(queue.map((x) => x.id), [3102]);
-  assert.equal(mine[0].note.text, SECRET_NOTE);
-  assert.equal(mine[0].replyTo, "msg-3101-2026-12-23T15:00:00Z");
-  assert.equal(parseTicketEmail({ ...mails[0], subject: "Automatic reply: [[TIC #3101]] x" }, ME), null);
-  const back = parseTicketEmail({ ...mails[0], text: mails[0].text.replace(/Sample Teacher opened ticket 3101 under the type IT Support\./, "The state of ticket 3101 was set to In Progress.") }, ME);
-  assert.deepEqual([back.kind, back.state], ["updated", "In Progress"]);
-  // Checked off after the newest email: off the list; a later email puts it back.
-  assert.equal(openTodo(buildTodo(events, { 3101: "2026-12-23T16:00:00Z" }), NOW).mine.length, 1);
-  assert.equal(openTodo(buildTodo(events, { 3101: "2026-12-23T14:30:00Z" }), NOW).mine.length, 2);
+test("the parser: every state sentence, out-of-office replies with a real event, passwords masked", () => {
+  const base = { subject: "RE: [[TIC #3101]] Laptop", from: HELPDESK, to: [ME], cc: [], date: "2026-12-23T15:00:00Z" };
+  let e = parseTicketEmail({ ...base, text: helpdeskText({ id: 3101, event: "Closed" }).replace("set to Closed", "set to In Progress") }, ME);
+  assert.deepEqual([e.kind, e.state], ["updated", "In Progress"]);
+  // An out-of-office reply that carries "set to Closed": the state counts, its subject and words don't.
+  const auto = parseTicketEmail({ ...base, subject: "RE: Automatic reply: [[TIC #3101]] Out of office until Monday", date: "2026-12-23T16:00:00Z",
+    text: helpdeskText({ id: 3101, event: "Closed", note: "I'm out of the office." }) }, ME);
+  assert.deepEqual([auto.kind, auto.auto, auto.note], ["closed", true, null]);
+  const t = buildTodo([parseTicketEmail({ ...base, text: helpdeskText({ id: 3101, event: "In Progress" }) }, ME), auto]);
+  assert.deepEqual([t[0].title, t[0].state, t[0].done, t[0].note.text], ["Laptop", "Closed", true, "It won't turn on."]);
+  // An out-of-office reply with no event line, and a person's own email with a ticket subject: ignored.
+  assert.equal(parseTicketEmail({ ...base, subject: "Automatic reply: [[TIC #3101]] x", text: "I'm away." }, ME), null);
+  assert.equal(parseTicketEmail({ ...base, text: "Hi, any news on this one?" }, ME), null);
+  // Passwords in a note or title.
+  e = parseTicketEmail({ ...base, subject: "RE: [[TIC #3101]] Reset, new pw: Tiger22", text: helpdeskText({ id: 3101, event: "In Progress", note: "Her password is Tiger22! and PIN=1234." }) }, ME);
+  assert.equal(e.title, "Reset, new pw: ••••");
+  assert.equal(e.note.text, "Her password is •••• and PIN=••••");
+  assert.equal(maskSecrets("pin the poster up"), "pin the poster up");
+  // Mine by name, when a forward lists people by name only.
+  e = parseTicketEmail({ ...base, to: ["pat tech"], text: helpdeskText({ id: 3101, event: "In Progress" }) }, [ME, NAME]);
+  assert.equal(e.toMe, true);
 });
 
-test("not set up, or not signed in: connected false with what to do, not an error", async () => {
-  const w = fakeMicrosoft();
-  let r = await handleApp({ config: testConfig(), method: "GET", path: "/app/work", fetchFn: w.fetchFn });
+test("a forward's quoted header, Outlook and Gmail, with New York times", () => {
+  assert.equal(forwardDate("Wednesday, December 23, 2026 10:00 AM").toISOString(), "2026-12-23T15:00:00.000Z");
+  assert.equal(forwardDate("Wed, Dec 23, 2026 at 3:05 PM").toISOString(), "2026-12-23T20:05:00.000Z");
+  assert.equal(forwardDate("Saturday, July 4, 2026 9:00 AM").toISOString(), "2026-07-04T13:00:00.000Z");
+  const gmail = forwardBlock(["---------- Forwarded message ---------", `From: IU19 Helpdesk <${HELPDESK}>`, "Date: Wed, Dec 23, 2026 at 3:05 PM",
+    "Subject: RE: [[TIC #3101]] Laptop", `To: ${NAME} <${ME}>, agent1@example.org`, "", "### Everything above this line is added to your ticket ###"].join("\n"));
+  assert.deepEqual([gmail.from, gmail.to, gmail.subject], [HELPDESK, [ME, "agent1@example.org"], "RE: [[TIC #3101]] Laptop"]);
+  assert.match(gmail.body, /### Everything/);
+});
+
+test("both shapes give the same original; anything else in the mailbox is ignored", async () => {
+  const s = settings(workConfig());
+  const a = await original(redirected(TICKETS[1]), s);
+  const b = await original(forwarded(TICKETS[1]), s);
+  const h = await original(forwarded(TICKETS[1], { html: true }), s);
+  for (const o of [a, b, h]) {
+    assert.equal(o.subject, "RE: [[TIC #3101]] Laptop won't power on");
+    assert.equal(o.date, "2026-12-23T15:00:00.000Z");
+    assert.deepEqual(o.to, [ME]);
+    const e = parseTicketEmail(o, [s.me, s.myName]);
+    assert.deepEqual([e.id, e.kind, e.toMe, e.note.text.split("\n")[0]], [3101, "updated", true, SECRET_NOTE]);
+  }
+  // A forward by someone else, a forward of someone else's email, other mail: not tickets.
+  assert.equal(await original(forwarded({ ...TICKETS[1], outer: "stranger@example.org" }), s), null);
+  assert.equal(await original(raw({ from: `${NAME} <${ME}>`, to: [BOX], subject: "FW: lunch?", at: TICKETS[1].at,
+    text: "From: Friend <friend@example.org>\nSent: Wednesday, December 23, 2026 10:00 AM\nTo: me\nSubject: [[TIC #3101]] lunch?\n\nhi" }), s), null);
+  assert.equal(await original(raw({ from: "Shop <deals@example.org>", to: [BOX], subject: "Sale", at: TICKETS[1].at, text: "50% off" }), s), null);
+  // A 2 MB attachment, cut at 300 KB: the text part still reads.
+  const big = await original(Buffer.from(redirected({ ...TICKETS[1], attach: 2_000_000 })).subarray(0, 300000), s);
+  assert.equal(parseTicketEmail(big, ME).note.text.split("\n")[0], SECRET_NOTE);
+});
+
+test("not set up: connected false with what to do, not an error", async () => {
+  const box = fakeBox([]);
+  const r = await handleApp({ config: testConfig(), method: "GET", path: "/app/work", fetchFn: fakeWorld().fetchFn, work: { box } });
   assert.equal(r.status, 200);
-  assert.deepEqual(r.json, { connected: false, replies: false, problem: NOT_CONNECTED, mine: [], queue: [] });
-  r = await handleApp({ config: workConfig(), method: "GET", path: "/app/work", fetchFn: w.fetchFn });
-  assert.equal(r.json.connected, false);
-  assert.equal(r.json.problem, NOT_CONNECTED);
-  assert.equal(w.seen.graph.length + w.seen.token.length, 0);
-  // Never the multi-tenant endpoint.
-  r = await handleApp({ config: signedIn(workConfig({ tenantId: "common" })), method: "GET", path: "/app/work", fetchFn: w.fetchFn });
-  assert.equal(r.json.connected, false);
-  assert.match(r.json.problem, /not common/);
+  assert.deepEqual(r.json, { connected: false, problem: NOT_CONNECTED, mine: [], queue: [] });
+  assert.equal(box.calls.length, 0);
 });
 
-test("the list: only the helpdesk's mail, both pages, cached for a minute, fresh on request", async () => {
-  const config = signedIn(workConfig());
-  forget(config);
-  const w = fakeMicrosoft();
-  const r = await handleApp({ config, method: "GET", path: "/app/work", fetchFn: w.fetchFn });
+test("the list: both shapes, duplicates once, new mail only on later reads, cached a minute, Spam reported", async () => {
+  const config = workConfig();
+  const w = fakeWorld();
+  const box = fakeBox([redirected(TICKETS[0]), forwarded(TICKETS[1]), redirected(TICKETS[2]), redirected(TICKETS[2]), redirected(TICKETS[3]), forwarded(TICKETS[4])]);
+  const get = (q = "") => handleApp({ config, method: "GET", path: "/app/work", query: new URLSearchParams(q), fetchFn: w.fetchFn, work: { box, now: NOW } });
+  let r = await get();
   assert.equal(r.status, 200);
   assert.equal(r.json.connected, true);
-  assert.equal(r.json.replies, true);
+  assert.equal(r.json.replies, undefined, "no replies for now");
   assert.deepEqual(r.json.mine.map((t) => t.id), [3101, 3090]);
-  assert.ok(!JSON.stringify(r.json).includes("3999"), "mail from anyone else is dropped");
-  const list = w.seen.graph.filter((g) => g.url.includes("/me/messages"));
-  assert.equal(list.length, 2, "followed the next page");
-  const filter = new URL(list[0].url).searchParams.get("$filter");
-  assert.match(filter, /^from\/emailAddress\/address eq 'helpdesk@example\.org' and receivedDateTime ge /);
-  assert.ok(w.seen.graph.every((g) => g.url.startsWith("https://graph.microsoft.com/v1.0/me")), "only the signed-in mailbox");
-  assert.equal(w.seen.token.length, 1);
-  assert.equal(w.seen.token[0].scope, "offline_access User.Read Mail.Read Mail.Send");
-  assert.match(w.seen.token[0].url, /\/tenant-xyz\/oauth2\/v2\.0\/token$/);
-  // The rotated refresh token is kept, mode 0600.
-  assert.equal(readStore(config).refreshToken, "rt-1");
-  assert.equal(statSync(join(config.home, "work.json")).mode & 0o777, 0o600);
-  // On disk: the token and ticket numbers only.
-  noTicketText(readFileSync(join(config.home, "work.json"), "utf8"));
+  assert.deepEqual(r.json.queue.map((t) => t.id), [3102], "the duplicate counts once");
+  assert.deepEqual(Object.keys(r.json.mine[0]).sort(), ["done", "id", "mine", "note", "opened", "requester", "state", "title", "type", "updated"]);
+  assert.deepEqual(box.calls, [{ validity: null, after: 0 }]);
 
-  await handleApp({ config, method: "GET", path: "/app/work", fetchFn: w.fetchFn });
-  assert.equal(w.seen.graph.filter((g) => g.url.includes("/me/messages")).length, 2, "served from memory");
-  await handleApp({ config, method: "GET", path: "/app/work", query: new URLSearchParams("fresh=1"), fetchFn: w.fetchFn });
-  assert.equal(w.seen.graph.filter((g) => g.url.includes("/me/messages")).length, 4, "fresh=1 reads again");
-  assert.equal(w.seen.token.length, 1, "the access token is reused");
-  // Nothing about tickets in the audit log from reading the list.
+  await get();
+  assert.equal(box.calls.length, 1, "served from memory");
+  box.add(redirected({ id: 3103, title: "Badge reader", at: "2026-12-23T17:00:00Z", event: "opened" }));
+  r = await get("fresh=1");
+  assert.deepEqual(box.calls[1], { validity: "1", after: 6 }, "only what's new");
+  assert.deepEqual(r.json.queue.map((t) => t.id), [3103, 3102]);
+  // A new uidValidity reads everything again.
+  box.validity = "2";
+  box.spam = 2;
+  r = await get("fresh=1");
+  assert.deepEqual(r.json.queue.map((t) => t.id), [3103, 3102]);
+  assert.equal(r.json.problem, "2 helpdesk emails are in Spam");
   noTicketText(w.auditRows());
 });
 
-test("a next page that points anywhere but Graph is not followed", async () => {
-  const config = signedIn(workConfig());
+test("a failed read keeps the last list (stale); a refused password says what to do", async () => {
+  const config = workConfig();
+  const box = fakeBox(TICKETS.map(redirected));
+  assert.equal((await appWork(config, { box, now: NOW })).mine.length, 2);
+  box.read = async () => { throw new WorkError("Couldn't read the work mailbox"); };
+  const r = await appWork(config, { fresh: true, box, now: NOW });
+  assert.deepEqual([r.stale, r.problem, r.mine.length], [true, "Couldn't read the work mailbox", 2]);
   forget(config);
-  const w = fakeMicrosoft();
-  const inner = w.fetchFn;
-  const urls = [];
-  w.fetchFn = async (url, init) => {
-    urls.push(String(url));
-    if (String(url).includes("/me/messages")) {
-      return new Response(JSON.stringify({ value: MAILS.slice(0, 2), "@odata.nextLink": "https://evil.example/steal" }), { status: 200 });
-    }
-    return inner(url, init);
-  };
-  const r = await appWork(config, { fetchFn: w.fetchFn, now: NOW });
-  assert.equal(r.connected, true);
-  assert.ok(!urls.some((u) => u.includes("evil")));
-});
-
-test("refreshes share one call; an expired sign-in says what to do; a failed read keeps the last list", async () => {
-  const config = signedIn(workConfig());
+  box.read = async () => { throw new WorkError("The work mailbox refused the password. Run edith work connect again.", 401); };
+  const off = await appWork(config, { box, now: NOW });
+  assert.deepEqual([off.connected, off.problem], [false, "The work mailbox refused the password. Run edith work connect again."]);
+  // Something unexpected never shows its own words.
   forget(config);
-  const w = fakeMicrosoft();
-  const [a, b] = await Promise.all([accessToken(config, w.fetchFn), accessToken(config, w.fetchFn)]);
-  assert.equal(a, b);
-  assert.equal(w.seen.token.length, 1);
-
-  const ok = await appWork(config, { fetchFn: w.fetchFn, now: NOW });
-  assert.equal(ok.mine.length, 2);
-  // Now the sign-in has expired and the token in memory is gone.
-  forget(config);
-  const bad = fakeMicrosoft({ refreshError: "invalid_grant" });
-  let r = await appWork(config, { fresh: true, fetchFn: bad.fetchFn, now: NOW });
-  assert.deepEqual([r.connected, r.problem], [false, EXPIRED]);
-  noTicketText(r.problem);
-
-  // With a list in memory, a failure serves it as stale.
-  forget(config);
-  await appWork(config, { fetchFn: w.fetchFn, now: NOW });
-  const failing = async (url, init) => (String(url).includes("/me/messages")
-    ? new Response(JSON.stringify({ error: { code: "ErrorServerBusy", message: SECRET_NOTE } }), { status: 503 }) : w.fetchFn(url, init));
-  r = await appWork(config, { fresh: true, fetchFn: failing, now: NOW });
-  assert.equal(r.stale, true);
-  assert.equal(r.problem, "Outlook said 503 (ErrorServerBusy)");
-  assert.equal(r.mine.length, 2);
+  box.read = async () => { throw new Error(SECRET_NOTE); };
+  const w = fakeWorld();
+  const x = await handleApp({ config, method: "GET", path: "/app/work", fetchFn: w.fetchFn, work: { box } });
+  assert.equal(x.status, 502);
+  noTicketText([x.json, w.auditRows()]);
 });
 
 test("check off and undo: ticket number and time on disk, number and outcome in the audit", async () => {
-  const config = signedIn(workConfig());
-  forget(config);
-  const w = fakeMicrosoft();
-  await appWork(config, { fetchFn: w.fetchFn, now: NOW });
-  let r = await handleApp({ config, method: "POST", path: "/app/work/check", body: { id: 3101 }, fetchFn: w.fetchFn });
+  const config = workConfig();
+  const w = fakeWorld();
+  const box = fakeBox(TICKETS.map(redirected));
+  const post = (body) => handleApp({ config, method: "POST", path: "/app/work/check", body, fetchFn: w.fetchFn, work: { box } });
+  let r = await post({ id: 3101 });
   assert.equal(r.status, 200);
   assert.ok(readStore(config).checked[3101]);
-  const list = await appWork(config, { fetchFn: w.fetchFn });
-  assert.deepEqual(list.mine.map((t) => t.id), [3090]);
-  r = await handleApp({ config, method: "POST", path: "/app/work/check", body: { id: 3101, undo: true }, fetchFn: w.fetchFn });
+  assert.deepEqual((await appWork(config, { box })).mine.map((t) => t.id), [3090]);
+  await post({ id: 3101, undo: true });
   assert.equal(readStore(config).checked[3101], undefined);
-  r = await handleApp({ config, method: "POST", path: "/app/work/check", body: { id: "nope" }, fetchFn: w.fetchFn });
+  r = await post({ id: "nope" });
   assert.equal(r.status, 400);
-  const rows = w.auditRows().filter((x) => x.source === "work-app");
+  assert.equal((await handleApp({ config, method: "POST", path: "/app/work/reply", body: { id: 3101, text: "hi" }, fetchFn: w.fetchFn })).status, 404, "no replies");
+  const rows = w.auditRows().filter((x) => x.source === "work-app" && x.name.startsWith("work"));
   assert.deepEqual(rows.map((x) => [x.name, x.input, x.output, x.ok]),
     [["work check", '{"id":3101}', "ok", 1], ["work uncheck", '{"id":3101}', "ok", 1], ["work check", null, "failed", 0]]);
-  // Two presses at once both land.
   await Promise.all([checkOff(config, { id: 1 }), checkOff(config, { id: 2 })]);
-  assert.ok(readStore(config).checked[1] && readStore(config).checked[2]);
+  assert.ok(readStore(config).checked[1] && readStore(config).checked[2], "two presses at once both land");
+  const file = join(config.home, "work.json");
+  assert.equal(statSync(file).mode & 0o777, 0o600);
+  assert.deepEqual(Object.keys(JSON.parse(readFileSync(file, "utf8"))), ["checked"]);
+  noTicketText(readFileSync(file, "utf8"));
 });
 
-test("reply: only on that ticket's email, 1 to 2000 characters, never in the audit, never retried", async () => {
-  const config = signedIn(workConfig());
-  forget(config);
-  const w = fakeMicrosoft();
-  const list = await appWork(config, { fetchFn: w.fetchFn, now: NOW });
-  const t = list.mine[0];
-  const words = `I'll swap it after lunch. ${SECRET_NOTE}`;
-  let r = await handleApp({ config, method: "POST", path: "/app/work/reply", body: { id: t.id, messageId: t.replyTo, text: words }, fetchFn: w.fetchFn });
-  assert.equal(r.status, 200);
-  assert.equal(w.seen.replies.length, 1);
-  assert.deepEqual(w.seen.replies[0].body, { comment: words });
-  assert.match(w.seen.replies[0].url, /\/me\/messages\/msg-3101-2026-12-23T15%3A00%3A00Z\/reply$/);
-  assert.ok(readStore(config).replied[3101]);
-
-  // Someone else's email, too long, empty: refused, nothing sent.
-  r = await handleApp({ config, method: "POST", path: "/app/work/reply", body: { id: 3090, messageId: t.replyTo, text: words }, fetchFn: w.fetchFn });
-  assert.equal(r.status, 409);
-  r = await handleApp({ config, method: "POST", path: "/app/work/reply", body: { id: t.id, messageId: t.replyTo, text: "x".repeat(2001) }, fetchFn: w.fetchFn });
-  assert.equal(r.status, 400);
-  r = await handleApp({ config, method: "POST", path: "/app/work/reply", body: { id: t.id, messageId: t.replyTo, text: "  " }, fetchFn: w.fetchFn });
-  assert.equal(r.status, 400);
-  assert.equal(w.seen.replies.length, 1);
-
-  // A send that times out is not retried and says it may have gone.
-  const slow = fakeMicrosoft({ slowSend: true });
-  r = await handleApp({ config, method: "POST", path: "/app/work/reply", body: { id: t.id, messageId: t.replyTo, text: words }, fetchFn: slow.fetchFn });
-  assert.equal(r.status, 504);
-  assert.match(r.json.error, /may have been sent, check the ticket/);
-  assert.equal(slow.seen.graph.filter((g) => g.url.includes("/reply")).length, 1, "tried once, not again");
-
-  // Replies off: 403, and Mail.Send isn't asked for.
-  const off = signedIn(workConfig({ replies: false }));
-  forget(off);
-  const w2 = fakeMicrosoft();
-  const l2 = await appWork(off, { fetchFn: w2.fetchFn, now: NOW });
-  assert.equal(l2.replies, false);
-  assert.equal(w2.seen.token[0].scope, "offline_access User.Read Mail.Read");
-  r = await handleApp({ config: off, method: "POST", path: "/app/work/reply", body: { id: t.id, messageId: t.replyTo, text: "ok" }, fetchFn: w2.fetchFn });
-  assert.equal(r.status, 403);
-
-  // None of the words reached the audit log, in success or failure.
-  noTicketText([...w.auditRows(), ...slow.auditRows(), ...w2.auditRows()]);
-  assert.ok(w.auditRows().some((x) => x.name === "work reply" && x.output === "sent" && x.input === '{"id":3101}'));
-});
-
-test("an error deep inside never carries ticket text to the audit or the answer", async () => {
-  const config = signedIn(workConfig());
-  forget(config);
-  const w = fakeMicrosoft();
-  const weird = async (url, init) => (String(url).includes("/me/messages")
-    ? new Response(`not json ${SECRET_NOTE}`, { status: 500 }) : w.fetchFn(url, init));
-  const r = await handleApp({ config, method: "GET", path: "/app/work", fetchFn: weird });
-  noTicketText(r.json);
-  noTicketText(w.auditRows());
-});
-
-test("what I did since a time: my check-offs, replies, updates, closes and notes; plain-text summary", async () => {
-  const config = signedIn(workConfig());
-  forget(config);
-  const w = fakeMicrosoft();
-  await appWork(config, { fetchFn: w.fetchFn, now: NOW });
+test("what I did since a time: closes, state changes, check-offs and my signed notes; plain-text summary", async () => {
+  const config = workConfig();
+  const box = fakeBox(TICKETS.map(redirected));
   await checkOff(config, { id: 3090 }, { now: new Date("2026-12-23T17:00:00Z") });
-  const out = await workSince(config, "2026-12-23T12:00:00Z", NOW, { fetchFn: w.fetchFn });
+  const out = await workSince(config, "2026-12-23T12:00:00Z", NOW, { box });
   assert.equal(out.since, "2026-12-23T12:00:00.000Z");
-  assert.deepEqual(out.tickets.map((t) => [t.id, t.did, t.notes]), [
-    [3085, ["closed"], []],
-    [3090, ["checked off"], []],
-    [3101, ["updated"], [SECRET_NOTE]],
+  assert.deepEqual(out.tickets.map((t) => [t.id, t.did, t.notes.length]), [
+    [3085, ["closed"], 0],
+    [3090, ["checked off"], 0],
+    [3101, ["state changed"], 1],
   ]);
-  // Since later: nothing.
-  assert.deepEqual((await workSince(config, "2026-12-23T17:30:00Z", NOW, { fetchFn: w.fetchFn })).tickets, []);
+  assert.match(out.tickets[2].notes[0], /^Zebra/);
+  assert.deepEqual((await workSince(config, "2026-12-23T17:30:00Z", NOW, { box })).tickets, []);
+  await assert.rejects(workSince(config, "not a time", NOW, { box }), /Since when/);
 
   const s = ticketSummary(out.tickets, "since 7:00 AM");
   assert.equal(s.subject, "Tickets since 7:00 AM: 3 tickets");
-  assert.match(s.text, /#3101 Laptop won't power on \(Sample Teacher\), now In Progress\n {2}Did: updated\n {2}Your notes:\n {2}- Zebra/);
+  assert.match(s.text, /#3101 Laptop won't power on \(Sample Teacher\), now In Progress\n {2}Did: state changed\n {2}Your notes:\n {2}- Zebra/);
+  assert.equal(ticketSummary([{ id: 1, title: "Reset", requester: null, state: "Closed", did: [], notes: ["New password: Hunter2"] }], "today").text.includes("Hunter2"), false);
   assert.equal(ticketSummary([], "today").subject, "Tickets today: nothing yet");
 
-  // A New York day, through the app API.
   assert.equal(nyMidnight("2026-12-23").toISOString(), "2026-12-23T05:00:00.000Z");
   assert.equal(nyMidnight("2026-07-04").toISOString(), "2026-07-04T04:00:00.000Z");
-  const day = await workDay(config, "2026-12-23", NOW, { fetchFn: w.fetchFn });
-  assert.equal(day.tickets.length, 3);
-  const r = await handleApp({ config, method: "GET", path: "/app/work/day", query: new URLSearchParams("date=2026-12-2x"), fetchFn: w.fetchFn });
+  assert.equal((await workDay(config, "2026-12-23", NOW, { box })).tickets.length, 3);
+  const r = await handleApp({ config, method: "GET", path: "/app/work/day", query: new URLSearchParams("date=2026-12-2x"), fetchFn: fakeWorld().fetchFn, work: { box } });
   assert.equal(r.status, 400);
 });
 
-test("email me: only ever to my own address, plain text, audited as sent or failed only", async () => {
-  const config = signedIn(workConfig());
-  forget(config);
-  const w = fakeMicrosoft();
-  const out = await sendSelf(config, { subject: "Tickets today: 1 ticket", text: `#3101 ${SECRET_NOTE}`, to: "someone@else.example" }, { fetchFn: w.fetchFn });
-  assert.deepEqual(out, { ok: true, to: ME });
-  assert.equal(w.seen.sent.length, 1);
-  const m = w.seen.sent[0].message;
-  assert.deepEqual(m.toRecipients, [{ emailAddress: { address: ME } }]);
-  assert.equal(m.ccRecipients, undefined);
-  assert.equal(m.body.contentType, "Text");
-  await assert.rejects(sendSelf(config, { subject: "", text: "x" }, { fetchFn: w.fetchFn }), /subject/);
-  await assert.rejects(sendSelf(config, { subject: "s", text: "x".repeat(20001) }, { fetchFn: w.fetchFn }), /text/);
-  const off = signedIn(workConfig({ replies: false }));
-  await assert.rejects(sendSelf(off, { subject: "s", text: "x" }, { fetchFn: w.fetchFn }), /turned off/);
+test("email me: only ever to the @iu19.org summary address, by SMTP, audited as sent or failed only", async () => {
+  const config = workConfig();
+  const w = fakeWorld();
+  const sent = [];
+  const transport = async (s) => ({ sendMail: async (m) => { sent.push({ host: smtpHost(s.host), ...m }); }, close() {} });
+  const out = await sendSelf(config, { subject: "Tickets today: 1 ticket", text: `#3101 ${SECRET_NOTE}`, to: "someone@else.example" }, { transport, fetchFn: w.fetchFn });
+  assert.deepEqual(out, { ok: true, to: SUMMARY_TO });
+  assert.deepEqual(sent.map((m) => [m.host, m.from, m.to, m.cc, m.bcc]), [["smtp.example.org", BOX, SUMMARY_TO, undefined, undefined]]);
+  await assert.rejects(sendSelf(config, { subject: "", text: "x" }, { transport, fetchFn: w.fetchFn }), /subject/);
+  await assert.rejects(sendSelf(config, { subject: "s", text: "x".repeat(20001) }, { transport, fetchFn: w.fetchFn }), /text/);
+  await assert.rejects(sendSelf(workConfig({ summaryTo: "pat@example.org" }), { subject: "s", text: "x" }, { transport, fetchFn: w.fetchFn }), /@iu19\.org/);
+  const slow = async () => ({ sendMail: async () => { const e = new Error(SECRET_NOTE); e.code = "ETIMEDOUT"; throw e; } });
+  await assert.rejects(sendSelf(config, { subject: "s", text: "x" }, { transport: slow, fetchFn: w.fetchFn }), /may have been sent/);
+  assert.equal(sent.length, 1);
   const rows = w.auditRows().filter((x) => x.name === "work email me");
-  assert.deepEqual(rows.map((x) => [x.input, x.output]), [[null, "sent"], [null, "failed"], [null, "failed"], [null, "failed"]]);
+  assert.deepEqual(rows.map((x) => [x.input, x.output]), [[null, "sent"], [null, "failed"], [null, "failed"], [null, "failed"], [null, "failed"]]);
   noTicketText(w.auditRows());
 });
 
-test("work replies are always heard by the Mac's own Whisper, even if /app/listen gets a cloud transcriber", async () => {
-  // IU19 was promised spoken ticket replies never leave the Mac. `listen`
-  // stands for whatever /app/listen uses for EDITH; `listenLocal` is Whisper.
+test("words about tickets are always heard by the Mac's own Whisper, even if /app/listen gets a cloud transcriber", async () => {
   const config = testConfig();
   const w = fakeWorld();
-  const cloud = async () => { throw new Error("a cloud transcriber must not hear a ticket reply"); };
+  const cloud = async () => { throw new Error("a cloud transcriber must not hear this"); };
   const local = async () => "back after lunch";
   let r = await handleApp({ config, method: "POST", path: "/app/listen", body: { audio: "AAAA", local: true }, fetchFn: w.fetchFn, listen: cloud, listenLocal: local });
   assert.deepEqual([r.status, r.json.heard], [200, "back after lunch"]);
@@ -357,93 +299,60 @@ test("work replies are always heard by the Mac's own Whisper, even if /app/liste
   assert.equal(r.json.heard, "cloud");
 });
 
-test("sign-in: PKCE and state in the browser link, one valid callback, HTML escaped, token kept", async () => {
+test("the work mailbox and edith mail's accounts never mix", async () => {
   const config = workConfig();
-  forget(config);
-  const w = fakeMicrosoft();
-  let link;
-  const open = async (url) => {
-    link = new URL(url);
-    const redirect = link.searchParams.get("redirect_uri");
-    // A stray request and a wrong state are turned away; the right one finishes.
-    assert.equal((await fetch(`${redirect}/favicon.ico`)).status, 404);
-    assert.equal((await fetch(`${redirect}/?code=x&state=wrong`)).status, 400);
-    const good = await fetch(`${redirect.replace("localhost", "127.0.0.1")}/?code=the-code&state=${link.searchParams.get("state")}`);
-    assert.equal(good.status, 200);
-    assert.match(await good.text(), /Signed in as Pat Tech/);
-  };
-  const me = await connect(config, { fetchFn: w.fetchFn, open });
-  assert.deepEqual(me, { name: NAME, mail: ME });
-  assert.equal(link.origin + link.pathname, "https://login.microsoftonline.com/tenant-xyz/oauth2/v2.0/authorize");
-  assert.equal(link.searchParams.get("code_challenge_method"), "S256");
-  assert.match(link.searchParams.get("redirect_uri"), /^http:\/\/localhost:\d+$/);
-  const ex = w.seen.token[0];
-  assert.equal(ex.grant_type, "authorization_code");
-  assert.equal(ex.code, "the-code");
-  assert.equal(ex.client_secret, undefined);
-  const { createHash } = await import("node:crypto");
-  const challenge = createHash("sha256").update(ex.code_verifier).digest("base64url");
-  assert.equal(link.searchParams.get("code_challenge"), challenge);
-  assert.equal(readStore(config).refreshToken, "rt-1");
-  assert.equal(escapeHtml(`<b>"x"&'`), "&lt;b&gt;&quot;x&quot;&amp;&#39;");
-
-  // No answer in time: it gives up.
-  await assert.rejects(connect(config, { fetchFn: w.fetchFn, open: async () => {}, timeoutMs: 50 }), /timed out/);
-  // Disconnect forgets the token, keeps the ticket numbers.
-  await checkOff(config, { id: 7 });
-  await disconnect(config);
-  assert.equal(readStore(config).refreshToken, "");
-  assert.ok(readStore(config).checked[7]);
-  assert.equal(await status(config, { fetchFn: w.fetchFn }), NOT_CONNECTED);
+  await assert.rejects(addAccount(config, BOX, { host: "imap.example.org", password: "x", look: async () => ({}) }), /work tickets mailbox/);
+  const shared = testConfig({ mail: { accounts: [{ user: "shared@example.org", host: "imap.example.org", password: "p" }] } });
+  await assert.rejects(connect(shared, { address: "shared@example.org", host: "imap.example.org", password: "app pass" }, { box: fakeBox([]) }), /edith mail's accounts/);
 });
 
-test("edith work only runs for a person at the Mac, and its output never reaches the audit", async () => {
-  const config = signedIn(workConfig());
+test("edith work: Terminal only, connect tries the login and saves 0600, nothing it prints is audited", async () => {
+  const config = testConfig({ work: { me: ME, myName: NAME, helpdesk: HELPDESK, summaryTo: SUMMARY_TO } });
   forget(config);
-  const w = fakeMicrosoft();
+  const w = fakeWorld();
+  const box = fakeBox(TICKETS.map(redirected));
   const cli = async (opts, ...argv) => {
     const lines = [];
-    const code = await run(argv, { config, fetchFn: w.fetchFn, out: (s) => lines.push(s), tty: true, env: {}, ...opts });
+    const code = await run(argv, { config, fetchFn: w.fetchFn, out: (s) => lines.push(s), tty: true, env: {}, askPassword: async () => "app pass", workDeps: { box }, ...opts });
     return { code, text: lines.join("\n") };
   };
   let r = await cli({ tty: false }, "work", "today");
-  assert.equal(r.code, 1);
-  assert.match(r.text, /only runs when typed in Terminal/);
+  assert.deepEqual([r.code, /only runs when typed in Terminal/.test(r.text)], [1, true]);
   r = await cli({ env: { EDITH_REQUEST_ID: "abc123" } }, "work", "status");
   assert.equal(r.code, 1);
-  assert.equal(w.seen.graph.length, 0, "OpenClaw got nothing");
+  assert.equal(box.calls.length, 0, "OpenClaw got nothing");
+
+  r = await cli({ askPassword: async () => "wrong" }, "work", "connect", BOX, "--host", "imap.example.org");
+  assert.deepEqual([r.code, r.text], [1, "Error: The work mailbox refused the password. Run edith work connect again."]);
+  r = await cli({}, "work", "connect", BOX, "--host", "imap.example.org");
+  assert.equal(r.code, 0, r.text);
+  const saved = JSON.parse(readFileSync(config.path, "utf8")).work;
+  assert.deepEqual([saved.address, saved.host, saved.password], [BOX, "imap.example.org", "app pass"]);
+  assert.equal(statSync(config.path).mode & 0o777, 0o600);
 
   r = await cli({}, "work", "status");
   assert.equal(r.code, 0);
-  assert.match(r.text, /^Signed in as Pat Tech <pat\.tech@example\.org>\. Replies on\./);
+  assert.match(r.text, /^Reading tickets-box@example\.org \(imap\.example\.org\), read-only\. \d+ mine open/);
+  noTicketText(r.text);
   r = await cli({}, "work", "today");
   assert.equal(r.code, 0);
-  r = await cli({}, "work", "connect", "only-one");
-  assert.equal(r.code, 1);
   r = await cli({}, "work", "disconnect");
   assert.equal(r.code, 0);
+  assert.equal(JSON.parse(readFileSync(config.path, "utf8")).work.password, undefined);
+  assert.equal(await status(config, { box }), NOT_CONNECTED);
   const rows = w.auditRows().filter((x) => x.name?.startsWith("work"));
   assert.deepEqual(rows.map((x) => [x.name, x.input, x.output, x.ok]), [
-    ["work today", null, null, 0], ["work status", null, null, 0], ["work status", null, null, 1],
-    ["work today", null, null, 1], ["work connect", null, null, 0], ["work disconnect", null, null, 1],
+    ["work today", null, null, 0], ["work status", null, null, 0], ["work connect", null, null, 0], ["work connect", null, null, 1],
+    ["work status", null, null, 1], ["work today", null, null, 1], ["work disconnect", null, null, 1],
   ]);
   noTicketText(w.auditRows());
 });
 
-test("edith work connect saves the Entra IDs in config.json, mode 0600", async () => {
-  const config = testConfig();
-  forget(config);
-  const w = fakeMicrosoft();
-  const lines = [];
-  const open = async (url) => {
-    const link = new URL(url);
-    await fetch(`${link.searchParams.get("redirect_uri")}/?code=c&state=${link.searchParams.get("state")}`);
-  };
-  const code = await run(["work", "connect", "client-new", "tenant-new"], { config, fetchFn: w.fetchFn, out: (s) => lines.push(s), tty: true, env: {}, workDeps: { open } });
-  assert.equal(code, 0, lines.join("\n"));
-  assert.match(lines.at(-1), /Connected: Pat Tech <pat\.tech@example\.org>'s mailbox\./);
-  const saved = JSON.parse(readFileSync(config.path, "utf8"));
-  assert.deepEqual([saved.work.clientId, saved.work.tenantId], ["client-new", "tenant-new"]);
-  assert.equal(statSync(config.path).mode & 0o777, 0o600);
-  assert.match(w.seen.token[0].url, /\/tenant-new\//);
+test("disconnect forgets the password but keeps the check-offs", async () => {
+  const config = workConfig();
+  writeFileSync(config.path, JSON.stringify({ work: { address: BOX, host: "imap.example.org", password: "app pass" } }));
+  await checkOff(config, { id: 7 });
+  disconnect(config);
+  assert.ok(readStore(config).checked[7]);
+  assert.equal(settings(config), null);
 });

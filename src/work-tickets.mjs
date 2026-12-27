@@ -11,7 +11,7 @@
 //
 // Mail:   { subject, from, to: [address], cc: [address], date: ISO, text, messageId }
 // Event:  { id, title, kind: opened|updated|closed, state, requester, actor, type, toMe, note: { author, date, text } | null, date, messageId }
-// Ticket: { id, title, state, requester, type, mine, note, opened, updated, done, replyTo }
+// Ticket: { id, title, state, requester, type, mine, note, opened, updated, done }
 
 const SUBJECT = /\[\[TIC #(\d+)\]\]\s*(.*)$/;
 const AUTO_REPLY = /^\s*(RE:\s*)?Automatic reply:/i;
@@ -43,10 +43,24 @@ function firstNote(ls) {
   return null;
 }
 
-/** One helpdesk email to an event, or null for anything else (auto-replies, other mail). */
+/**
+ * Some tickets carry student usernames and passwords. Hides the value after
+ * "password", "passcode", "pw" or "pin" (with "is", ":" or "="). Best effort:
+ * it can't catch a password written any other way.
+ */
+export function maskSecrets(text) {
+  return String(text ?? "").replace(/\b(passwords?|passcodes?|pw|pins?)(\s*(?:is\b\s*|[:=]\s*))(?!••••)\S+/gi, "$1$2••••");
+}
+
+/**
+ * One helpdesk email to an event, or null for anything else (other mail).
+ * me: my address, or [address, name] when a forward lists people by name.
+ * An out-of-office reply only counts when it carries the helpdesk's event line
+ * (some carry a real "set to Closed"); its own words are never the note.
+ */
 export function parseTicketEmail(m, me) {
   const subject = String(m.subject || "");
-  if (AUTO_REPLY.test(subject)) return null;
+  const auto = AUTO_REPLY.test(subject) || /^\s*(re:\s*)?(fw|fwd):\s*(re:\s*)?Automatic reply:/i.test(subject);
   const subj = subject.match(SUBJECT);
   if (!subj) return null;
   const id = Number(subj[1]);
@@ -79,22 +93,24 @@ export function parseTicketEmail(m, me) {
   }
   if (!kind) return null;
 
-  const meL = String(me || "").toLowerCase();
+  const mine = (Array.isArray(me) ? me : [me]).map((x) => String(x || "").trim().toLowerCase()).filter(Boolean);
   const to = (m.to || []).map(email);
   const cc = (m.cc || []).map(email);
   // Team-wide notices go to every agent; an email to me alone (or cc) means I'm on the ticket.
-  const toMe = [...to, ...cc].includes(meL) && to.length < 3;
+  const toMe = [...to, ...cc].some((a) => mine.includes(a)) && to.length < 3;
+  const note = auto ? null : firstNote(ls.slice(start + 1));
 
   return {
     id,
-    title: subj[2].trim() || "(no subject)",
+    title: maskSecrets(subj[2].trim() || "(no subject)"),
     kind,
     state,
     requester: field("User"),
     actor: field("From"),
     type,
     toMe: toMe && kind !== "opened",
-    note: firstNote(ls.slice(start + 1)),
+    note: note && { ...note, text: maskSecrets(note.text) },
+    auto,
     date: m.date,
     messageId: m.messageId,
   };
@@ -112,11 +128,12 @@ export function buildTodo(events, checked = {}) {
     if (!t) {
       byId.set(e.id, {
         id: e.id, title: e.title, state: e.state, requester: e.requester, type: e.type, mine: e.toMe,
-        note: e.note, opened: e.date, updated: e.date, done: false, replyTo: e.messageId,
+        note: e.note, opened: e.date, updated: e.date, done: false,
       });
       continue;
     }
-    t.title = e.title || t.title;
+    // An out-of-office reply's subject is the person's, not the ticket's.
+    if (!e.auto) t.title = e.title || t.title;
     t.requester = t.requester ?? e.requester;
     t.type = t.type ?? e.type;
     t.mine ||= e.toMe;
@@ -124,7 +141,6 @@ export function buildTodo(events, checked = {}) {
     if (e.kind !== "opened" || t.state === "Open") t.state = e.state;
     t.note = e.note ?? t.note;
     t.updated = e.date;
-    t.replyTo = e.messageId ?? t.replyTo;
   }
   const out = [...byId.values()];
   for (const t of out) t.done = t.state === "Closed" || (checked[t.id] !== undefined && checked[t.id] >= t.updated);

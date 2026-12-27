@@ -32,6 +32,15 @@ shell deletes prices: "$35 drill" arrives as " drill".
   Show the question to Doug, then run it again with his answer (no `--new`).
 - Keep EDITH's answer short when you show it: the glasses fit about 400 characters of plain text.
 
+## Already done by the shop
+
+Some of Doug's shop requests go straight from the glasses to the shop, without you.
+Then his message starts with `[Context only. The shop already handled this; ...]`:
+those lines are done. Never run any of them again, and don't repeat their answers.
+A line marked UNCONFIRMED may or may not have been made: check (ask the shop
+"is there …") before making it again. If the shop's last line there was a question
+and Doug is answering it, run `edith shop` with his answer and without `--new`.
+
 ## Rules
 
 - Pass on Doug's words and nothing else. If EDITH asked something he hasn't answered, ask him; never fill in a yes, a price or a name yourself.

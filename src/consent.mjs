@@ -18,7 +18,9 @@ const write = (config, name, value) => {
 
 export const isYes = (said) => YES.test(said) && !NO.test(said.replace(/\bno problem\b/gi, ""));
 
-export function heardDoug(config, text, now = Date.now()) { write(config, "last-said.json", { text, at: now }); }
+// `to`: where the words went ("shop" when the bridge sent them straight to the
+// shop). A yes said to the shop answered the shop, never a text waiting here.
+export function heardDoug(config, text, now = Date.now(), to = "") { write(config, "last-said.json", { text, at: now, ...(to ? { to } : {}) }); }
 
 export function propose(config, what, now = Date.now()) { write(config, "pending-text.json", { what, at: now }); }
 
@@ -29,7 +31,7 @@ export function requireYes(config, what, now = Date.now()) {
     throw new Error("NOT SENT. This exact text wasn't shown to Doug in the last 5 minutes. Run it without --yes, read it to him and ask");
   }
   const said = read(config, "last-said.json");
-  if (!said || said.at <= pending.at || !isYes(said.text)) {
+  if (!said || said.at <= pending.at || !isYes(said.text) || said.to === "shop") {
     throw new Error("NOT SENT. Doug hasn't said yes since he was shown it. Ask him: \"Send it?\"");
   }
   rmSync(file(config, "pending-text.json"), { force: true });

@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { handleApp } from "../src/app-api.mjs";
+import { auditIdle } from "../src/audit.mjs";
 import { currentScreen, setScreen } from "../src/screen.mjs";
 import { createBridge } from "../bridge/server.mjs";
 import { fakeWorld, testConfig } from "./helpers.mjs";
@@ -30,6 +31,7 @@ test("ticking a to-do off from the glasses updates it and is audited", async () 
   assert.equal(r.json.todo.done, true);
   const back = await handleApp({ config, method: "POST", path: "/app/todos/done", body: { id: a.id, done: false }, fetchFn: w.fetchFn });
   assert.equal(back.json.todo.done, false);
+  await auditIdle();
   const rows = w.auditRows().filter((x) => x.source === "todo-app");
   assert.deepEqual(rows.map((x) => x.name), ["todo done", "todo undo"]);
   const missing = await handleApp({ config, method: "POST", path: "/app/todos/done", body: { id: 999 }, fetchFn: w.fetchFn });
@@ -94,6 +96,7 @@ test("the glasses board: projects by column with their tasks, loose tasks apart,
   const after = await handleApp({ config, method: "GET", path: "/app/board", fetchFn: w.fetchFn });
   // A moved card lands on top of its new column.
   assert.deepEqual(after.json.projects.filter((p) => p.status === "doing").map((p) => p.id), [site.id, room.id]);
+  await auditIdle();
   assert.deepEqual(w.auditRows().filter((x) => x.name === "project move").map((x) => x.output), [`#${site.id}: Proshop Website -> doing`]);
 
   const bad = await handleApp({ config, method: "POST", path: "/app/projects/move", body: { id: site.id, status: "later" }, fetchFn: w.fetchFn });

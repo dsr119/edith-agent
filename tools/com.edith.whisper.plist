@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Keeps whisper.cpp's server running with the speech model loaded, on this Mac
+  only (127.0.0.1), so hold-to-talk doesn't reload the model every time.
+  The bridge falls back to whisper-cli whenever this isn't answering.
+  Install (docs/mac-setup.md, "Hold-to-talk"):
+    sed "s#__BIN__#$(brew --prefix)/bin/whisper-server#; s#__MODEL__#$HOME/.edith/models/ggml-small.en.bin#; s#__HOME__#$HOME#g" \
+      tools/com.edith.whisper.plist > ~/Library/LaunchAgents/com.edith.whisper.plist
+    launchctl load ~/Library/LaunchAgents/com.edith.whisper.plist
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.edith.whisper</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>__BIN__</string>
+    <string>-m</string><string>__MODEL__</string>
+    <string>--host</string><string>127.0.0.1</string>
+    <string>--port</string><string>8791</string>
+    <string>-l</string><string>en</string>
+    <string>-nt</string>
+    <string>-sns</string>
+    <string>-bs</string><string>5</string>
+    <string>-bo</string><string>5</string>
+  </array>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>StandardOutPath</key><string>__HOME__/.edith/whisper.log</string>
+  <key>StandardErrorPath</key><string>__HOME__/.edith/whisper.log</string>
+</dict>
+</plist>

@@ -115,6 +115,8 @@ test("the ported parser and list match the glasses app's", () => {
   assert.equal(mine[0].note.text, SECRET_NOTE);
   assert.equal(mine[0].replyTo, "msg-3101-2026-12-23T15:00:00Z");
   assert.equal(parseTicketEmail({ ...mails[0], subject: "Automatic reply: [[TIC #3101]] x" }, ME), null);
+  const back = parseTicketEmail({ ...mails[0], text: mails[0].text.replace(/Sample Teacher opened ticket 3101 under the type IT Support\./, "The state of ticket 3101 was set to In Progress.") }, ME);
+  assert.deepEqual([back.kind, back.state], ["updated", "In Progress"]);
   // Checked off after the newest email: off the list; a later email puts it back.
   assert.equal(openTodo(buildTodo(events, { 3101: "2026-12-23T16:00:00Z" }), NOW).mine.length, 1);
   assert.equal(openTodo(buildTodo(events, { 3101: "2026-12-23T14:30:00Z" }), NOW).mine.length, 2);

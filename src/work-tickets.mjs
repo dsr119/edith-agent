@@ -70,9 +70,10 @@ export function parseTicketEmail(m, me) {
       kind = state === "Closed" ? "closed" : "updated";
       break;
     }
-    if (new RegExp(`The state of ticket ${id} was set to Closed`).test(l)) {
-      kind = "closed";
-      state = "Closed";
+    // Usually "... was set to Closed", but Lansweeper writes other states this way too.
+    if ((x = l.match(new RegExp(`The state of ticket ${id} was set to (.+?)\\.?$`)))) {
+      state = STATES.find((s) => s === x[1]) ?? "In Progress";
+      kind = state === "Closed" ? "closed" : "updated";
       break;
     }
   }

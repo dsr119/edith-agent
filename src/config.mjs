@@ -20,6 +20,9 @@ const DEFAULTS = {
   // Speech to text for the glasses app's hold-to-talk, on the Mac itself:
   // brew install whisper-cpp, and a model in ~/.edith/models (docs/mac-setup.md).
   whisper: { bin: "/opt/homebrew/bin/whisper-cli", model: "", timeoutMs: 15000 },
+  // The Mac's voice for the glasses app (POST /app/speak), played on the iPhone.
+  // voice: a name from `say -v '?'` (empty = the Mac's default); rate: words a minute (0 = default).
+  speak: { bin: "/usr/bin/say", voice: "", rate: 0, timeoutMs: 15000 },
   // Alerts pass through ntfy.sh. With details off they only say something important
   // came in; names and what was said stay on the Mac until Doug asks.
   alerts: { details: false },

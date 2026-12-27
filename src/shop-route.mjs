@@ -23,6 +23,8 @@ const META = /^(?:why|did you|have you|are you|try (?:that )?again)\b/i;
 const ANSWERY = /^(?:it.?s|he.?s|she.?s|that.?s|no|yes|yeah|yep|the one|and|also|but|or)\b/i;
 const TICKETS = /\btickets?\b/i;
 export const STRONG = new RegExp(String.raw`\b(?:appointments?|appts?|work ?orders?|invoices?|pro ?shop|at the shop|(?:re-?)?drill(?:ed|ing)?|plug(?:ged|ging)?|resurfac\w*|bowling balls?|open(?:ings?| slots?)|what.s open)\b|\border(?:s|ed)?\b.*\b(?:status|ball|shoes|pound|come in|in yet)\b|\bstatus\b.*\border\b|\bbook\b.*\b(?:${DAY}|at \d)`, "i");
+// "What about tomorrow?", "and at South Side?": the same question for another day or shop.
+const SAME_AGAIN = new RegExp(String.raw`^(?:and|ok(?:ay)?|so|then)?[\s,]*(?:(?:what|how) about|and)?[\s,]*(?:on|at|for|the)?\s*(?:${DAY}|(?:this|next) (?:week|weekend|${DAYNAME})|the weekend|valley|south ?side)\W*$`, "i");
 const FIRE_DRILL = /\bfire drills?\b/gi;
 export const REF = new RegExp(String.raw`\b(?:that|this|those|these|the same|the last)\b(?! (?:morning|afternoon|evening|week|weekend|month|${DAYNAME}))`, "i");
 const PRONOUN = /\b(?:it|he|she|his|her|him)\b/i;
@@ -65,6 +67,7 @@ export function routeShop(text, { last = null, pending = null, recentText = "", 
   if (last && last.by === "openclaw" && /\?\s*$/.test(String(last.reply || "")) && now - last.at < FIVE_MIN) {
     return openclaw("answering OpenClaw");
   }
+  if (live && SAME_AGAIN.test(said)) return shop("same question again");
   if (ANSWERY.test(said) && !live) return openclaw("follow-up");
 
   if (TICKETS.test(said)) {

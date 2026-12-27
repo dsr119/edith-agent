@@ -16,7 +16,9 @@ test("sends the shop password, words and location; keeps state until done", asyn
   assert.equal(first.done, false);
   assert.match(first.say, /Which Mike/);
   assert.equal(seen[0].headers["x-alexa-secret"], "shop-pass");
-  assert.deepEqual(seen[0].body, { text: "book Mike Tuesday at 3", state: "", location: "South Side" });
+  // The coming Tuesday's date goes along (not on a Tuesday, when the word is left alone).
+  assert.match(seen[0].body.text, /^book Mike Tuesday at 3(?: \(Tuesday means \d{4}-\d\d-\d\d\))?$/);
+  assert.deepEqual({ ...seen[0].body, text: "" }, { text: "", state: "", location: "South Side" });
 
   const second = await askShop(config, { text: "Smith" }, w.fetchFn);
   assert.equal(second.done, true);

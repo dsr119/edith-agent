@@ -16,12 +16,14 @@
 import { createServer } from "node:http";
 import { timingSafeEqual } from "node:crypto";
 import { loadConfig } from "../src/config.mjs";
-import { audit, newRequestId } from "../src/audit.mjs";
+import { auditIdle, auditLater, newRequestId } from "../src/audit.mjs";
 import { oneLine, plain, toGlasses } from "../src/display.mjs";
 import { notify } from "../src/notify.mjs";
 import { heardDoug } from "../src/consent.mjs";
 import { handleApp } from "../src/app-api.mjs";
 import { MIRROR_PAGE, readShot, takeShot } from "../src/mirror.mjs";
+import { loadTurns, prefixLastUser, recordOpenClawTurn, routeFor, shopTurn } from "../src/shop-fast.mjs";
+import { bridgeLine } from "../src/timing.mjs";
 
 const ON_IT = "On it. I'll send the answer to your phone.";
 
@@ -97,22 +99,47 @@ async function askGateway(config, body, headers, requestId, fetchFn) {
   return content;
 }
 
-// Handles one glasses request; returns { status, json }. Work that outlives
-// the deadline keeps running; `later` resolves when it is fully finished.
-export async function handleRequest({ config, body, headers, fetchFn = fetch, source = "glasses" }) {
+// OpenClaw turns still running: while one is, everything goes to OpenClaw, in order.
+let openclawBusy = 0;
+
+// Handles one glasses request; returns { status, json, done? }. Work that
+// outlives the deadline keeps running; `later` resolves when it is fully
+// finished, the audit log included. `done` is set when the shop answered (it
+// says itself whether it's waiting for an answer).
+export async function handleRequest({ config, body, headers, fetchFn = fetch, source = "glasses", location, turn }) {
   const requestId = newRequestId();
   const text = lastUserText(body);
   const started = Date.now();
-  const log = (entry) => audit(config, { requestId, source, agent: "openclaw", ...entry }, fetchFn);
-  await log({ kind: "request", input: text });
-  heardDoug(config, text);   // so a "yes" to sending a text can be checked
+  const route = routeFor(config, text, { busy: openclawBusy > 0 });
+  const agent = route.to === "shop" ? "bridge" : "openclaw";
+  const log = (entry) => auditLater(config, { requestId, source, agent, ...entry }, fetchFn);
+  log({ kind: "request", input: text });
+  heardDoug(config, text, Date.now(), route.to);   // so a "yes" to sending a text can be checked
+
+  const viaOpenClaw = () => {
+    const { unseen } = loadTurns(config);
+    const messages = prefixLastUser(body?.messages, unseen);
+    openclawBusy++;
+    return askGateway(config, { ...body, messages }, headers, requestId, fetchFn)
+      .then((content) => {
+        recordOpenClawTurn(config, { doug: text, reply: plain(content), seen: unseen });
+        return { content };
+      }, (error) => ({ error }))
+      .finally(() => { openclawBusy--; });
+  };
+  const work = route.to === "shop"
+    ? shopTurn(config, { text, location, route }, fetchFn).then((r) => {
+      bridgeLine("route", { turn, route: r.passToOpenClaw ? "shop>openclaw" : "shop", why: route.why, ms: r.ms });
+      if (r.passToOpenClaw) return viaOpenClaw();
+      log({ kind: "tool", name: "shop", input: text, output: [r.say, ...(r.trace || [])].join("\n"), ms: r.ms,
+        ok: !r.error, error: r.error ? `${r.unconfirmed ? "UNCONFIRMED: " : ""}${r.error}` : null });
+      return { content: r.say, done: r.done };
+    })
+    : viaOpenClaw();
+  if (route.to !== "shop") work.then(() => bridgeLine("route", { turn, route: "openclaw", why: route.why, ms: Date.now() - started }));
 
   let timer;
   const deadline = new Promise((resolve) => { timer = setTimeout(() => resolve("deadline"), config.bridge.deadlineMs); });
-  const work = askGateway(config, body, headers, requestId, fetchFn).then(
-    (content) => ({ content }),
-    (error) => ({ error }),
-  );
   const first = await Promise.race([work, deadline]);
   clearTimeout(timer);
 
@@ -120,34 +147,37 @@ export async function handleRequest({ config, body, headers, fetchFn = fetch, so
     const later = work.then(async (r) => {
       const ms = Date.now() - started;
       if (r.error) {
-        await log({ kind: "error", name: "late answer", output: null, ok: false, error: r.error.message, ms });
+        log({ kind: "error", name: "late answer", output: null, ok: false, error: r.error.message, ms });
         await notify(config, { message: `Sorry, that one failed: ${r.error.message}`, title: "EDITH", priority: "high" }, fetchFn).catch(() => {});
-        return;
+        return auditIdle();
       }
       const full = plain(r.content);
       const sent = await notify(config, { message: full, title: `EDITH: ${text.slice(0, 40)}` }, fetchFn).then(() => true, () => false);
-      await log({ kind: "alert", name: "late answer", output: full, ms, ok: sent, error: sent ? null : "ntfy failed" });
+      log({ kind: "alert", name: "late answer", output: full, ms, ok: sent, error: sent ? null : "ntfy failed" });
+      return auditIdle();
     });
-    await log({ kind: "reply", output: ON_IT, ms: Date.now() - started, name: "deadline" });
+    log({ kind: "reply", output: ON_IT, ms: Date.now() - started, name: "deadline" });
     return { status: 200, json: completion(ON_IT), later };
   }
 
   const ms = Date.now() - started;
   if (first.error) {
     const say = toGlasses(`Sorry, EDITH couldn't answer: ${first.error.message}`, config.bridge.maxChars);
-    await log({ kind: "reply", output: say, ms, ok: false, error: first.error.message });
-    return { status: 200, json: completion(say), later: Promise.resolve() };
+    log({ kind: "reply", output: say, ms, ok: false, error: first.error.message });
+    return { status: 200, json: completion(say), later: auditIdle() };
   }
 
   const full = plain(first.content);
   let say = toGlasses(full, config.bridge.maxChars);
-  let later = Promise.resolve();
+  let pushed = Promise.resolve();
   if (say.length < oneLine(full).length && config.ntfy.topic) {
     say = toGlasses(full, config.bridge.maxChars - 22).replace(/…$/, "") + "… (rest on your phone)";
-    later = notify(config, { message: full, title: `EDITH: ${text.slice(0, 40)}` }, fetchFn).catch(() => {});
+    pushed = notify(config, { message: full, title: `EDITH: ${text.slice(0, 40)}` }, fetchFn).catch(() => {});
   }
-  await log({ kind: "reply", output: say, ms });
-  return { status: 200, json: completion(say), later };
+  log({ kind: "reply", output: say, ms });
+  const out = { status: 200, json: completion(say), later: pushed.then(() => auditIdle()) };
+  if (typeof first.done === "boolean") out.done = first.done;
+  return out;
 }
 
 export function createBridge(config = loadConfig(), fetchFn = fetch) {
@@ -200,9 +230,9 @@ export function createBridge(config = loadConfig(), fetchFn = fetch) {
       const r = await handleApp({ config, method: req.method, path, query, body: appBody, fetchFn,
         // Hold-to-talk in the app gets the same agent and the same daily
         // conversation as "Hey Even".
-        askAgent: async (messages) => {
-          const out = await handleRequest({ config, body: { model: "openclaw", messages }, headers: {}, fetchFn, source: "glasses-app" });
-          return out.json.choices[0].message.content;
+        askAgent: async (messages, { location, turn } = {}) => {
+          const out = await handleRequest({ config, body: { model: "openclaw", messages }, headers: {}, fetchFn, source: "glasses-app", location, turn });
+          return { say: out.json.choices[0].message.content, done: out.done };
         } });
       return send(r.status, r.json);
     }
@@ -230,7 +260,13 @@ export function createBridge(config = loadConfig(), fetchFn = fetch) {
 
 if (import.meta.url === `file://${process.argv[1]}`) {
   const config = loadConfig();
-  createBridge(config).listen(config.bridge.port, config.bridge.host, () => {
+  const server = createBridge(config).listen(config.bridge.port, config.bridge.host, () => {
     console.log(`EDITH bridge listening on ${config.bridge.host}:${config.bridge.port} -> ${config.bridge.gatewayUrl}`);
+  });
+  // launchd stops the bridge with SIGTERM: write what's left of the audit log first (3 s at most).
+  process.once("SIGTERM", () => {
+    server.close();
+    const giveUp = new Promise((r) => setTimeout(r, 3000).unref());
+    Promise.race([auditIdle(), giveUp]).finally(() => process.exit(0));
   });
 }

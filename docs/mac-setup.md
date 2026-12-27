@@ -249,6 +249,30 @@ Then in `~/.edith/config.json` add
 `"whisper": { "model": "/Users/dougsmith/.edith/models/ggml-small.en.bin" }`
 and restart the bridge.
 
+**Keep the model loaded (faster hearing).** whisper-cli loads the model again for
+every recording (up to 3 seconds). whisper.cpp's own server keeps it loaded and
+answers in about a quarter second. It listens on 127.0.0.1 only, and the bridge
+refuses any address that isn't this Mac, so recordings never leave it:
+
+```
+sed "s#__BIN__#$(brew --prefix)/bin/whisper-server#; s#__MODEL__#$HOME/.edith/models/ggml-small.en.bin#; s#__HOME__#$HOME#g" \
+  tools/com.edith.whisper.plist > ~/Library/LaunchAgents/com.edith.whisper.plist
+launchctl load ~/Library/LaunchAgents/com.edith.whisper.plist
+```
+
+The bridge uses it at `http://127.0.0.1:8791` (config `whisper.serverUrl`; set it to
+`""` to turn it off) and falls back to whisper-cli whenever it doesn't answer, so
+keep `whisper.model` set too.
+
+**Where the seconds go:** `node tools/timing.mjs` reads `~/.edith/bridge.log` and
+prints the median and slowest-10% time of each step of a spoken turn (holding,
+hearing, confirming, answering, the voice starting). It holds numbers only, never words.
+
+**Shop questions skip OpenClaw.** Appointments, orders, work orders and the like go
+straight from the glasses to the shop's EDITH function (one call instead of three),
+and OpenClaw is told what happened the next time it's asked something. To send
+everything through OpenClaw again, set `"bridge": { "shopFastPath": false }`.
+
 **Try it with the Mac's mic:** `cd ~/edith-agent && npm run mic-test` opens a page in
 Safari. Hold the button (or the space bar), talk, let go. Allow the microphone
 the first time. Ctrl-C in Terminal stops it.

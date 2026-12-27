@@ -57,6 +57,25 @@ function shopError(message, unconfirmed) {
   return err;
 }
 
+// "Tuesday" said on a Sunday means the one coming, but the shop once looked up
+// the Tuesday before. So the date goes along: "... (Tuesday means 2026-12-29)".
+// "last", "next" and "this past" are left for the shop to work out, and so is
+// today's own name.
+const WEEKDAYS = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"];
+export function withDates(text, now = Date.now()) {
+  const today = new Date(now).toLocaleDateString("en-CA", { timeZone: "America/New_York" });
+  const noon = Date.parse(`${today}T12:00:00Z`);
+  const dow = new Date(noon).getUTCDay();
+  const hints = new Map();
+  for (const m of String(text).matchAll(/\b(?:(last|next|past|previous)\s+)?(sunday|monday|tuesday|wednesday|thursday|friday|saturday)(?:['’]?s)?\b/gi)) {
+    const ahead = (WEEKDAYS.indexOf(m[2].toLowerCase()) - dow + 7) % 7;
+    if (m[1] || !ahead) continue;
+    const name = m[2][0].toUpperCase() + m[2].slice(1).toLowerCase();
+    hints.set(name, new Date(noon + ahead * 86400000).toISOString().slice(0, 10));
+  }
+  return hints.size ? `${text} (${[...hints].map(([n, d]) => `${n} means ${d}`).join(", ")})` : text;
+}
+
 /**
  * Returns { say, done, quiet, trace }. `fresh` drops any half-finished
  * conversation first; `resume` carries on one that finished in the last
@@ -77,7 +96,7 @@ export async function askShop(config, { text, session = "main", location, fresh 
     res = await fetchFn(config.proshop.url, {
       method: "POST",
       headers: { "Content-Type": "application/json", "x-alexa-secret": config.proshop.secret },
-      body: JSON.stringify({ text, state, location: pickPlace(location, config), ...(resuming ? { resume: true } : {}) }),
+      body: JSON.stringify({ text: withDates(text, now), state, location: pickPlace(location, config), ...(resuming ? { resume: true } : {}) }),
       ...(timeoutMs ? { signal: AbortSignal.timeout(timeoutMs) } : {}),
     });
   } catch (err) {

@@ -444,3 +444,26 @@ test("timing keeps only known steps as whole ms, and the report gives median and
   assert.match(text, /glasses: total\s+median\s+500 ms\s+p90\s+900 ms\s+\(10\)/);
   assert.match(text, /hearing \(server\)\s+median\s+270 ms/);
 });
+
+test("a weekday goes to the shop with its coming date", async () => {
+  const { withDates } = await import("../src/shop.mjs");
+  const sunday = Date.parse("2026-12-27T21:58:00Z");   // Sunday afternoon in New York
+  assert.equal(withDates("Any appointments Tuesday?", sunday), "Any appointments Tuesday? (Tuesday means 2026-12-29)");
+  assert.equal(withDates("Monday's list and friday", sunday), "Monday's list and friday (Monday means 2026-12-28, Friday means 2027-01-01)");
+  for (const same of ["Any appointments last Tuesday?", "Book Mike next Friday", "What's on Sunday?", "Any appointments tomorrow?"]) {
+    assert.equal(withDates(same, sunday), same);
+  }
+  // Late evening in New York is already the next day in UTC.
+  assert.match(withDates("Monday", Date.parse("2026-12-28T03:00:00Z")), /Monday means 2026-12-28/);
+});
+
+test("the same question for another day stays with the shop, only while it's talking", async () => {
+  const { routeShop } = await import("../src/shop-route.mjs");
+  const now = Date.now();
+  const live = { last: { by: "shop", reply: "No appointments today.", done: true, at: now - 20000 }, now };
+  for (const w of ["What about tomorrow?", "And Tuesday?", "How about South Side?", "Tomorrow?"]) {
+    assert.deepEqual([routeShop(w, live).to, routeShop(w, live).resume], ["shop", true], w);
+    assert.equal(routeShop(w, { now }).to, "openclaw", w);
+  }
+  assert.equal(routeShop("What about tomorrow's weather?", live).to, "openclaw");
+});

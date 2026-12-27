@@ -271,6 +271,29 @@ the last top-up minus what's been spent since (Anthropic's spend numbers run
    `"weather": { "lat": 41.41, "lon": -75.66 }` with your own spot.
 4. Restart the bridge: `launchctl kickstart -k gui/$(id -u)/com.edith.bridge`.
 
+### Work Tickets (IU19 helpdesk, on the glasses)
+
+The glasses' Work Tickets app reads IU19 helpdesk email that is forwarded to a
+mailbox used only for that (a new Gmail with an app password). Forward or
+redirect the helpdesk's email to it from your IU19 mailbox.
+
+1. In Terminal on the Mac (it refuses to run for EDITH itself):
+   `edith work connect <that address>` and type the app password when asked.
+   Not Gmail? Add `--host <its IMAP server>`.
+2. Check: `edith work status`, and `edith work today` lists today's ticket work.
+3. If your IU19 address or name differs from the defaults, set
+   `"work": { "me": "...", "myName": "...", "summaryTo": "..." }` in config.json.
+4. Restart the bridge: `launchctl kickstart -k gui/$(id -u)/com.edith.bridge`.
+
+What stays where (promised to IU19): the mailbox is only read (nothing is
+marked, moved or deleted), and it is never one of `edith mail`'s accounts,
+whose email goes to an AI model. The Mac keeps the mailbox password in
+config.json and the ticket numbers you checked off, with times
+(`~/.edith/work.json`). Ticket text stays in memory and never goes to EDITH's
+AI, ntfy, the log or any cloud service. Passwords written in a ticket show as
+•••• (best effort). The summary email only goes to your @iu19.org address.
+No replies to tickets from the glasses for now. `edith work disconnect` signs out.
+
 ## If something's off
 
 - Glasses say nothing: is Tailscale on on the iPhone? `curl http://<tailscale ip>:8790/health` from the Mac.

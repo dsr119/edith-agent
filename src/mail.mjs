@@ -320,6 +320,10 @@ export async function hostFor(address, lookup = resolveMx) {
 
 export async function addAccount(config, address, { host, password, look = fetchNew } = {}) {
   const user = String(address || "").trim().toLowerCase();
+  // The work tickets mailbox must never be sorted here: this sends email to an AI model.
+  if (user && user === String(config.work?.address || "").trim().toLowerCase()) {
+    throw new Error(`${user} is the work tickets mailbox. Its email must not go to an AI model, so it can't be an edith mail account`);
+  }
   const server = host || await hostFor(user);
   // Google shows app passwords in four groups with spaces that aren't part of it.
   const pass = server === "imap.gmail.com" ? password.replace(/\s+/g, "") : password;

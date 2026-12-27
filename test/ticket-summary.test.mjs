@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { addPlace, readState, withState, MIN, HOUR } from "../src/places.mjs";
-import { addRule, recentItems, reportPing, runJobs, speakRecent, tryRule } from "../src/reminders.mjs";
+import { addRule, recentItems, removeRule, reportPing, runJobs, sendTicketsNow, tryRule } from "../src/reminders.mjs";
 import { nyMidnight, sendTicketSummary } from "../src/ticket-summary.mjs";
 import { run } from "../bin/edith.mjs";
 import { fakeWorld, testConfig } from "./helpers.mjs";
@@ -60,7 +60,7 @@ test("sent: one email, a count only, and the marker is when the reading began", 
   await arrive(config, T0 + 2 * HOUR);
   await go(config, w, fake, T0 + 2 * HOUR);
   assert.equal(fake.calls.since[1], new Date(T0).toISOString());
-  assert.match(fake.calls.sent[1].text, /^2:00 PM today\n/);
+  assert.match(fake.calls.sent[1].text, /^since 2:00 PM today\n/);
   assert.doesNotMatch(everythingSaid(config, w), new RegExp(SECRET));
 });
 
@@ -80,7 +80,7 @@ test("not connected: one warning, waits, then sends once connected", async () =>
   const config = await setup();
   const w = fakeWorld({ ntfy: () => ({}) });
   let connected = false;
-  const fake = fakeWork({ load: () => { if (!connected) throw Object.assign(new Error(`not connected ${SECRET}`), { code: "not_connected" }); return { tickets: [{ id: 1, title: SECRET, did: "closed" }] }; } });
+  const fake = fakeWork({ load: () => { if (!connected) throw Object.assign(new Error(`not connected ${SECRET}`), { work: true, status: 401 }); return { tickets: [{ id: 1, title: SECRET, did: "closed" }] }; } });
   const missing = { work: async () => { throw new Error(`Cannot find module ${SECRET}`); } };
   await arrive(config, T0);
   await runJobs(config, { now: T0, fetchFn: w.fetchFn, sendSummary: (c, o) => sendTicketSummary(c, { ...o, work: missing.work }) });
@@ -98,7 +98,7 @@ test("a refused send is rebuilt next time; warns after the third try", async () 
   const config = await setup();
   const w = fakeWorld({ ntfy: () => ({}) });
   let refuse = true;
-  const fake = fakeWork({ send: () => { if (refuse) throw Object.assign(new Error(`550 ${SECRET}`), { notSent: true }); } });
+  const fake = fakeWork({ send: () => { if (refuse) throw Object.assign(new Error(`A subject is ${SECRET}`), { work: true, status: 400 }); } });
   await arrive(config, T0);
   for (const m of [0, 2, 5]) await go(config, w, fake, T0 + m * MIN);
   assert.equal(fake.calls.since.length, 3, "read again each time, nothing kept");
@@ -162,4 +162,63 @@ test("the CLI's try prints a count and nothing else, and leaks nothing", async (
   const lines = [];
   await run(["when", "recent"], { config, fetchFn: w.fetchFn, out: (s) => lines.push(s) });
   assert.doesNotMatch(everythingSaid(config, w, [said, again, ...lines]), new RegExp(SECRET));
+});
+
+test("first summary retried after midnight still covers the day he arrived", async () => {
+  const config = await setup();
+  const w = fakeWorld({ ntfy: () => ({}) });
+  const late = Date.parse("2026-12-29T03:30:00Z");       // Monday 10:30 PM
+  let up = false;
+  const fake = fakeWork({ load: () => { if (!up) throw Object.assign(new Error("Not connected yet"), { work: true, status: 401 }); return { tickets: [{ id: 1, title: "x", did: ["closed"] }] }; } });
+  await arrive(config, late);
+  await go(config, w, fake, late);
+  up = true;
+  await go(config, w, fake, late + 3 * HOUR);
+  assert.equal(fake.calls.since[1], "2026-12-28T05:00:00.000Z");
+  assert.match(fake.calls.sent[0].text, /^since Mon 12:00 AM\n/);
+});
+
+test("any failure while sending that isn't work.mjs's own check is never retried, whatever it says", async () => {
+  for (const msg of ["socket is not connected", "after 'User can't sign in'", "502 while assigning id"]) {
+    const config = await setup();
+    const w = fakeWorld({ ntfy: () => ({}) });
+    const fake = fakeWork({ send: () => { throw Object.assign(new Error(msg), { work: true, status: 502 }); } });
+    await arrive(config, T0);
+    for (const m of [0, 5, 60]) await go(config, w, fake, T0 + m * MIN);
+    assert.equal(fake.calls.sent.length, 1, msg);
+  }
+});
+
+test("a run that lost its job to another one doesn't send", async () => {
+  const config = await setup();
+  const w = fakeWorld({ ntfy: () => ({}) });
+  const fake = fakeWork({ load: async () => {
+    await withState(config, (s) => { s.jobs[0].token = "someone else"; });
+    return { tickets: [{ id: 1, title: "x", did: ["closed"] }] };
+  } });
+  await arrive(config, T0);
+  await go(config, w, fake, T0);
+  assert.equal(fake.calls.sent.length, 0);
+  assert.equal(readState(config).jobs[0].token, "someone else");
+});
+
+test("deleting one reminder keeps the summary another one waits for", async () => {
+  const config = await setup();
+  await addRule(config, { event: "leave", place: "main building", action: { kind: "tickets" }, once: true }, T0);
+  await arrive(config, T0);
+  await reportPing(config, 1, "leave", T0 + HOUR);
+  await removeRule(config, 1);
+  assert.equal(readState(config).jobs.length, 1);
+});
+
+test("send it now needs no reminder; a used-up one doesn't matter", async () => {
+  const config = testConfig();
+  const w = fakeWorld({ ntfy: () => ({}) });
+  const fake = fakeWork();
+  const opts = { now: T0, fetchFn: w.fetchFn, sendSummary: (c, o) => sendTicketSummary(c, { ...o, work: fake.work }) };
+  assert.equal(await sendTicketsNow(config, opts), "I emailed you your ticket summary: 1 ticket.");
+});
+
+test("with the real work.mjs and no mailbox: waits and says so", async () => {
+  assert.deepEqual(await sendTicketSummary(testConfig(), { now: new Date(T0) }), { result: "not_connected" });
 });

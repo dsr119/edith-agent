@@ -7,6 +7,7 @@
 // An arrival is saved together with the work it asks for (a job), and the work
 // runs after that. So a job survives a restart or a dead connection: the bridge
 // looks for unfinished ones every 30 seconds.
+import { randomUUID } from "node:crypto";
 import { audit } from "./audit.mjs";
 import { buildBriefing } from "./briefing.mjs";
 import { notify } from "./notify.mjs";
@@ -23,12 +24,15 @@ const LEASE_MS = 3 * MIN;
 const BACKOFF_MIN = [1, 2, 5, 15, 30, 60];
 const GIVE_UP_MS = { remind: HOUR, todos: HOUR, briefing: HOUR, tickets: 7 * DAY };
 const PUSH_FOR_MS = HOUR;
+const PUSH_EVERY_MS = 5 * MIN;
+const WARN_AGAIN_MS = 12 * HOUR;
+const SHOWN_MS = { remind: 3 * DAY };   // how long it stays in Alerts; the rest a day
 const KINDS = Object.keys(GIVE_UP_MS);
 
 const iso = (n) => new Date(n).toISOString();
 const ms = (s) => (s ? Date.parse(s) : 0);
 const backoff = (tries) => BACKOFF_MIN[Math.min(tries, BACKOFF_MIN.length) - 1] * MIN;
-const clock = (at) => new Date(at).toLocaleTimeString("en-US", { timeZone: NY, hour: "numeric", minute: "2-digit" });
+const sayTime = (at) => new Date(at).toLocaleTimeString("en-US", { timeZone: NY, hour: "numeric", minute: "2-digit" });
 
 // ---------------------------------------------------------------------------
 // Rules
@@ -50,7 +54,9 @@ export function parseDays(v) {
     if (/^weekdays?$/.test(part)) [1, 2, 3, 4, 5].forEach((d) => days.add(d));
     else if (/^weekends?$/.test(part)) [6, 7].forEach((d) => days.add(d));
     else {
-      const [from, to = from] = part.split("-").map((s) => dayNumber(s.trim()));
+      const ends = part.split("-").map((s) => dayNumber(s.trim()));
+      if (ends.length > 2) throw new Error(`Write "${part}" with commas: ${part.replace(/-/g, ",")}`);
+      const [from, to = from] = ends;
       for (let d = from; ; d = (d % 7) + 1) { days.add(d); if (d === to) break; }
     }
   }
@@ -147,8 +153,9 @@ export async function removeRule(config, id) {
   return withState(config, (state) => {
     const r = findRule(state, id);
     state.rules = state.rules.filter((x) => x !== r);
-    // What it had already started stops too, unless there is something to show.
-    state.jobs = state.jobs.filter((j) => j.ruleId !== r.id || j.status !== "pending" || j.lease);
+    // What it had already started stops too, unless another reminder waits for the same work.
+    for (const j of state.jobs) if (j.status === "pending" && !j.lease) j.rules = j.rules.filter((x) => x !== r.id);
+    state.jobs = state.jobs.filter((j) => j.status !== "pending" || j.rules.length);
     return `Deleted #${r.id}.`;
   });
 }
@@ -170,11 +177,12 @@ function fits(rule, at) {
   return !rule.days || rule.days.includes(day);
 }
 
+// `at` is the newest trip it's for, `from` the first.
 function newJob(state, rule, now) {
   const job = {
-    id: state.next.job++, ruleId: rule.id, event: rule.event, place: placeName(state, rule.placeId), action: rule.action, at: iso(now),
-    status: "pending", tries: 0, nextTry: iso(now), lease: null, sending: null,
-    say: null, pushed: false, pushTries: 0, pushAt: null, seen: false, warned: false,
+    id: state.next.job++, rules: [rule.id], event: rule.event, place: rule.placeId ? placeName(state, rule.placeId) : "", action: rule.action, at: iso(now), from: iso(now),
+    status: "pending", tries: 0, token: null, warnedAt: null, nextTry: iso(now), lease: null, sending: null,
+    say: null, pushed: false, pushTries: 0, pushAt: null, seen: false,
   };
   if (rule.action.kind === "remind") speak(job, rule.action.text, now);
   state.jobs.push(job);
@@ -196,11 +204,13 @@ export function fire(state, events, now = Date.now()) {
       if (r.once) r.doneAt = iso(now);
       ran++;
       const waiting = r.action.kind === "tickets" && state.jobs.find((j) => j.action.kind === "tickets" && j.status === "pending");
-      if (waiting) waiting.nextTry = iso(now);   // one email covers both trips
-      else newJob(state, r, now);
+      if (waiting) {   // one email covers both trips
+        Object.assign(waiting, { at: iso(now), nextTry: iso(now), event: r.event, place: placeName(state, r.placeId) });
+        if (!waiting.rules.includes(r.id)) waiting.rules.push(r.id);
+      } else newJob(state, r, now);
     }
   }
-  state.jobs = state.jobs.filter((j) => j.status === "pending" || now - ms(j.at) < 7 * DAY);
+  state.jobs = state.jobs.filter((j) => j.status === "pending" || now - Math.max(ms(j.at), ms(j.say?.at)) < 7 * DAY);
   state.rules = state.rules.filter((r) => !r.doneAt || now - ms(r.doneAt) < 30 * DAY);
   return ran;
 }
@@ -230,11 +240,16 @@ const TICKETS = {
 const count = (n) => `${n} ticket${n === 1 ? "" : "s"}`;
 
 // { end: "done" | "failed" | null (try again), say, silent, note, error, wait, since }
-async function doTickets(config, job, now, { fetchFn, sendSummary }) {
+async function doTickets(config, job, now, { sendSummary }) {
   // It stopped while an email was going out, so nobody knows whether it went.
   const r = job.sending ? { result: "unknown" } : await sendSummary(config, {
-    since: readState(config).tickets.since, now: new Date(now), fetchFn,
-    beforeSend: () => withState(config, (state) => { const j = state.jobs.find((x) => x.id === job.id); if (!j) throw new Error("deleted"); j.sending = iso(now); }),
+    since: readState(config).tickets.since, arrived: job.from, now: new Date(now),
+    // Refuses when the job was deleted, or another run has taken it over: one email, whatever happens.
+    beforeSend: () => withState(config, (state) => {
+      const j = state.jobs.find((x) => x.id === job.id);
+      if (j?.token !== job.token || j.sending) throw new Error("not mine any more");
+      j.sending = iso(now);
+    }),
   });
   switch (r.result) {
     case "sent": return { end: "done", say: `I emailed you your ticket summary: ${count(r.count)}.`, note: `Emailed ${count(r.count)}`, since: r.began };
@@ -265,9 +280,10 @@ async function doJob(config, job, now, deps) {
 }
 
 /** Writes down how a job went. Returns what to say about it now. */
-function settle(state, id, r, now) {
+function settle(state, { id, token }, r, now) {
   const job = state.jobs.find((j) => j.id === id);
-  if (!job) return { say: r.say || r.wait || "", over: false };
+  // Taken over by another run: that one writes the ending. A sent email counts whoever sent it.
+  if (!job || (job.token !== token && !r.since)) return { say: r.say || r.wait || "", over: false };
   const kind = job.action.kind;
   job.lease = null;
   job.sending = null;
@@ -286,13 +302,16 @@ function settle(state, id, r, now) {
     return { say, over: true };
   }
   job.nextTry = iso(now + backoff(job.tries));
-  if (r.wait && !job.warned && job.tries >= r.warnAfter) { job.warned = true; speak(job, r.wait, now); }
+  if (r.wait && job.tries >= r.warnAfter && (!job.warnedAt || (now - ms(job.warnedAt) > WARN_AGAIN_MS && ms(job.at) > ms(job.warnedAt)))) {
+    job.warnedAt = iso(now);   // again only after a new trip, half a day on
+    speak(job, r.wait, now);
+  }
   return { say: r.wait || `That didn't work: ${r.error}. I'll keep trying.`, over: false };
 }
 
 const logEnd = (config, job, r, fetchFn) => audit(config, {
   source: "places", kind: "alert", agent: "edith", name: `when ${job.action.kind}`,
-  input: { rule: job.ruleId, event: job.event }, output: r.note || null, ok: r.end !== "failed" && !r.error, error: r.error || null,
+  input: { rules: job.rules, event: job.event }, output: r.note || null, ok: r.end !== "failed" && !r.error, error: r.error || null,
 }, fetchFn).catch(() => {});
 
 // Alerts pass through ntfy.sh: no place name ever, and no details unless Doug turned them on.
@@ -302,12 +321,13 @@ const NEUTRAL = {
   briefing: `Your briefing is ready. Say "Hey Even, what's my reminder?"`,
 };
 
-async function pushAll(config, now, fetchFn) {
+async function pushAll(config, clock, fetchFn) {
+  const now = clock();
   const due = await withState(config, (state) => {
-    const list = state.jobs.filter((j) => j.say && !j.pushed && now >= ms(j.pushAt));
+    const list = state.jobs.filter((j) => j.say && !j.pushed && !j.seen && now >= ms(j.pushAt));
     for (const j of list) {
       if (now - ms(j.say.at) > PUSH_FOR_MS) { j.pushed = true; continue; }
-      j.pushAt = iso(now + backoff(++j.pushTries));
+      j.pushAt = iso(now + Math.min(backoff(++j.pushTries), PUSH_EVERY_MS));
     }
     return list.filter((j) => !j.pushed).map((j) => ({ id: j.id, ...j.say }));
   });
@@ -323,67 +343,72 @@ async function pushAll(config, now, fetchFn) {
 function lease(state, now, only) {
   const job = state.jobs.find((j) => j.status === "pending" && (only ? j.id === only : now >= ms(j.nextTry)) && now - ms(j.lease) > LEASE_MS);
   if (!job) return null;
-  job.lease = iso(now);
+  Object.assign(job, { lease: iso(now), token: randomUUID() });
   return structuredClone(job);
 }
 
-async function runOne(config, now, deps, only) {
-  const job = await withState(config, (state) => lease(state, now, only));
+async function runOne(config, clock, deps, only) {
+  const job = await withState(config, (state) => lease(state, clock(), only));
   if (!job) return null;
-  const r = await doJob(config, job, now, deps);
-  const out = await withState(config, (state) => settle(state, job.id, r, now));
+  const r = await doJob(config, job, clock(), deps);
+  const out = await withState(config, (state) => settle(state, job, r, clock()));
   if (out.over) await logEnd(config, job, r, deps.fetchFn);
   return out;
 }
 
 const depsOf = ({ fetchFn = fetch, sendSummary = sendTicketSummary } = {}) => ({ fetchFn, sendSummary });
 
+// Read again at each step: a slow step must not make the next one's times old. Tests pass a fixed one.
+const clockOf = (now) => (now === undefined ? Date.now : () => now);
+
 let running = Promise.resolve();
 
 /** Everything that's due: the work, then the phone alerts. One run at a time; a second call runs after the first. */
-export function runJobs(config, { now = Date.now(), ...deps } = {}) {
+export function runJobs(config, { now, ...deps } = {}) {
+  const clock = clockOf(now);
   const run = async () => {
     const state = readState(config);
-    if (!state.jobs.some((j) => j.status === "pending" || (j.say && !j.pushed))) return;
-    await pushAll(config, now, depsOf(deps).fetchFn);   // a plain reminder shouldn't wait for slower work
-    while (await runOne(config, now, depsOf(deps))) { /* next */ }
-    await pushAll(config, now, depsOf(deps).fetchFn);
+    if (!state.jobs.some((j) => j.status === "pending" || (j.say && !j.pushed && !j.seen))) return;
+    await pushAll(config, clock, depsOf(deps).fetchFn);   // a plain reminder shouldn't wait for slower work
+    while (await runOne(config, clock, depsOf(deps))) { /* next */ }
+    await pushAll(config, clock, depsOf(deps).fetchFn);
   };
   const next = running.then(run);
   running = next.catch(() => {});
   return next;
 }
 
-/** "Try #3 now": the same work, without using the reminder up. Doug hears the answer here, so there's no alert. */
-export async function tryRule(config, id, { now = Date.now(), ...deps } = {}) {
+/** Runs one now, with its answer said here instead of in an alert. */
+async function runNow(config, rule, { now, ...deps }) {
+  const clock = clockOf(now);
   const job = await withState(config, (state) => {
-    const rule = findRule(state, id);
     const waiting = rule.action.kind === "tickets" && state.jobs.find((j) => j.action.kind === "tickets" && j.status === "pending");
-    return structuredClone(waiting || newJob(state, rule, now));
+    return structuredClone(waiting || newJob(state, rule, clock()));
   });
-  if (job.action.kind === "remind") {
-    await runOne(config, now, depsOf(deps), job.id);
-    await quiet(config, job.id);
-    return job.action.text;
-  }
-  const out = await runOne(config, now, depsOf(deps), job.id);
+  const out = await runOne(config, clock, depsOf(deps), job.id);
   if (!out) return "That one is already running.";
-  await quiet(config, job.id);
-  return out.say;
+  await quiet(config, job.id, clock());
+  return job.action.text || out.say;
 }
 
-const quiet = (config, id) => withState(config, (state) => {
+/** "Try #3 now": the same work, without using the reminder up. */
+export const tryRule = async (config, id, opts = {}) => runNow(config, findRule(readState(config), id), opts);
+
+/** "Send my ticket summary (again)", with or without a reminder for it. */
+export const sendTicketsNow = (config, opts = {}) => runNow(config, { id: 0, event: "arrive", placeId: 0, action: { kind: "tickets" } }, opts);
+
+const quiet = (config, id, now) => withState(config, (state) => {
   const j = state.jobs.find((x) => x.id === id);
-  if (j) Object.assign(j, { seen: true, pushed: true, warned: true });
+  if (j) Object.assign(j, { seen: true, pushed: true, warnedAt: iso(now) });
 });
 
 // ---------------------------------------------------------------------------
 // Showing them
 // ---------------------------------------------------------------------------
 
-/** Not dealt with yet, from the last day, newest first. */
+/** Not dealt with yet, newest first. */
 export const recentItems = (state, now = Date.now()) => state.jobs
-  .filter((j) => j.say && !j.seen && now - ms(j.say.at) < DAY)
+  .filter((j) => j.say && !j.seen && now - ms(j.say.at) < (SHOWN_MS[j.say.kind] || DAY))
   .sort((a, b) => b.say.at.localeCompare(a.say.at) || b.id - a.id)
   .map((j) => ({ id: j.id, kind: j.say.kind, place: j.place, event: j.event, text: j.say.text, at: j.say.at }));
 
@@ -398,6 +423,6 @@ export async function speakRecent(config, now = Date.now()) {
   return withState(config, (state) => {
     const items = recentItems(state, now);
     for (const j of state.jobs) if (items.some((i) => i.id === j.id)) j.seen = true;
-    return items.map((i) => `${i.event === "arrive" ? "At" : "Leaving"} ${i.place}, ${clock(i.at)}: ${i.text}`).join("\n") || "No place reminders in the last day.";
+    return items.map((i) => `${i.place ? `${i.event === "arrive" ? "At" : "Leaving"} ${i.place}, ` : ""}${sayTime(i.at)}: ${i.text}`).join("\n") || "No new place reminders.";
   });
 }

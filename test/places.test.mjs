@@ -1,6 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync, statSync, writeFileSync, mkdirSync, utimesSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { addPlace, applyFix, applyPing, editPlace, findPlace, metres, readState, removePlace, savePlaceHere, speakPlaces, withState, MIN, HOUR } from "../src/places.mjs";
 import { testConfig } from "./helpers.mjs";
@@ -109,15 +111,18 @@ test("edit and delete; a place with reminders can't go", async () => {
   assert.equal(speakPlaces(readState(config)), "No places yet.");
 });
 
-test("20 writers at once lose nothing; a stale lock is cleared; a damaged file is left alone", async () => {
+test("20 writers at once lose nothing; a killed one leaves no lock; a damaged file is left alone", async () => {
   const config = testConfig();
   await Promise.all(Array.from({ length: 20 }, (_, i) => addPlace(config, { name: `Place ${i}` })));
   assert.equal(readState(config).places.length, 20);
-  const lock = join(config.home, "places.lock");
-  mkdirSync(lock);
-  const old = (Date.now() - 60_000) / 1000;
-  utimesSync(lock, old, old);
-  await addPlace(config, { name: "After the lock" });
+  // A process killed while it holds the lock doesn't keep the next one waiting.
+  const child = spawn(process.execPath, ["-e", `const { DatabaseSync } = require("node:sqlite");
+    const db = new DatabaseSync(process.argv[1]); db.exec("BEGIN IMMEDIATE"); console.log("held"); setInterval(() => {}, 1000);`,
+  join(config.home, "places.lock")], { stdio: ["ignore", "pipe", "ignore"] });
+  await once(child.stdout, "data");
+  const waiting = addPlace(config, { name: "After the lock" });
+  child.kill("SIGKILL");
+  await waiting;
   writeFileSync(join(config.home, "places.json"), "{not json");
   await assert.rejects(addPlace(config, { name: "x" }), /damaged/);
   assert.equal(readFileSync(join(config.home, "places.json"), "utf8"), "{not json");
@@ -125,4 +130,39 @@ test("20 writers at once lose nothing; a stale lock is cleared; a damaged file i
 
 test("metres is about right", () => {
   assert.ok(Math.abs(metres(HOME, north(1000)) - 1000) < 2);
+});
+
+test("app only: there again after hours unseen counts as arriving; not with a working Shortcut", () => {
+  const s = world();
+  at(s, HOME, T0);
+  assert.deepEqual(at(s, HOME, T0 + 3 * HOUR), []);
+  assert.deepEqual(at(s, HOME, T0 + 24 * HOUR), ["arrive"]);
+  assert.deepEqual(at(s, HOME, T0 + 24 * HOUR + MIN), []);
+  const p = world();
+  applyPing(p, 1, "arrive", T0);
+  at(p, HOME, T0 + MIN);
+  assert.deepEqual(at(p, HOME, T0 + 24 * HOUR), []);
+});
+
+test("circles that differ: the app doesn't undo the iPhone's word before it has agreed once", () => {
+  const s = world();
+  at(s, north(3000), T0);
+  applyPing(s, 1, "arrive", T0 + HOUR);                  // parked 400 m away, inside the iPhone's bigger circle
+  for (const m of [5, 12, 20, 30]) assert.deepEqual(at(s, north(400), T0 + HOUR + m * MIN), []);
+  assert.deepEqual(at(s, HOME, T0 + HOUR + 35 * MIN), [], "walks in: no second arrival");
+  assert.deepEqual(at(s, north(3000), T0 + 3 * HOUR), ["leave"], "a real leave still counts");
+  const q = world();
+  at(q, HOME, T0);
+  applyPing(q, 1, "leave", T0 + HOUR);
+  assert.deepEqual(at(q, north(120), T0 + HOUR + 11 * MIN), [], "still near: not back again");
+});
+
+test("one bad look doesn't use up a leave", () => {
+  const s = world();
+  at(s, HOME, T0);
+  assert.deepEqual(at(s, north(2000), T0 + MIN, { accuracy: 150 }), []);
+  assert.deepEqual(at(s, HOME, T0 + 2 * MIN), []);
+  at(s, north(400), T0 + 10 * MIN);
+  assert.deepEqual(at(s, north(400), T0 + 70 * MIN), [], "an hour later is a new first look");
+  assert.deepEqual(at(s, north(400), T0 + 71 * MIN), ["leave"]);
 });

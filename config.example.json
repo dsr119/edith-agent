@@ -12,6 +12,13 @@
     "server": "https://ntfy.sh",
     "topic": "edith-PASTE-A-LONG-RANDOM-STRING"
   },
+  "work": {
+    "me": "YOUR IU19 ADDRESS",
+    "myName": "YOUR NAME AS THE HELPDESK WRITES IT",
+    "helpdesk": "helpdesk@iu19.org",
+    "summaryTo": "YOUR IU19 ADDRESS",
+    "days": 30
+  },
   "bridge": {
     "host": "YOUR MAC'S TAILSCALE IP (100.x.y.z)",
     "port": 8790,

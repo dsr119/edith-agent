@@ -15,6 +15,12 @@
 //   /app/texts...           the Texts app: conversations, reply ideas, sending (texts-app.mjs)
 //   /app/mail               the Email app and Alerts: the last two days of sorted email (mail-app.mjs)
 //   /app/places, /app/where, /app/reminders...  places and location reminders (places-app.mjs)
+//   GET  /app/work[?fresh=1] Work Tickets: { connected, at, stale?, problem?, mine, queue } (work.mjs)
+//   POST /app/work/check    { id, undo } checks a ticket off (or back on)
+//   GET  /app/work/day?date=YYYY-MM-DD  what Doug did on tickets that New York day
+//
+// Work Tickets text never goes into the audit log: those calls audit the
+// ticket number and the outcome only, errors included (handleWork).
 //
 // The app runs in the Even app's web view, so answers carry CORS headers
 // (the bridge adds them) and writes are audited as source "todo-app".
@@ -26,6 +32,7 @@ import { transcribe } from "./listen.mjs";
 import { speak as sayAloud } from "./speak.mjs";
 import { hubInfo } from "./hub.mjs";
 import { appMail } from "./mail-app.mjs";
+import { appWork, checkOff, safeError, workDay } from "./work.mjs";
 import { appChat, appChats, appDraft, appSend, appSuggest } from "./texts-app.mjs";
 import { handlePlaces } from "./places-app.mjs";
 
@@ -83,10 +90,39 @@ export async function appBoard(config, fetchFn = fetch, now = new Date()) {
   return { projects: cards, tasks: loose.filter((t) => !t.project && !inProject.has(t.id)) };
 }
 
+// Work Tickets, kept apart from the catch below, which audits the request body:
+// nothing from a ticket may reach the audit log, only its number and the outcome.
+async function handleWork({ config, method, path, query, body, fetchFn, work = {} }) {
+  const started = Date.now();
+  const id = Number.isInteger(Number(body?.id)) ? Number(body.id) : null;
+  const note = (name, ok, output, error) => audit(config, { source: "work-app", kind: ok ? "tool" : "error", name,
+    input: id === null ? null : { id }, output, ok, error, ms: Date.now() - started }, fetchFn).catch(() => {});
+  const name = method === "POST" && path === "/app/work/check" ? (body?.undo ? "work uncheck" : "work check") : `${method} ${path}`;
+  try {
+    if (method === "GET" && path === "/app/work") {
+      return { status: 200, json: await appWork(config, { fresh: query.get("fresh") === "1", ...work }) };
+    }
+    if (method === "GET" && path === "/app/work/day") {
+      return { status: 200, json: await workDay(config, query.get("date") || undefined, new Date(), work) };
+    }
+    if (method === "POST" && path === "/app/work/check") {
+      const out = await checkOff(config, { id: body?.id, undo: body?.undo === true });
+      await note(name, true, "ok");
+      return { status: 200, json: out };
+    }
+    return { status: 404, json: { error: "No such app endpoint" } };
+  } catch (err) {
+    await note(name, false, method === "POST" ? "failed" : null, safeError(err));
+    return { status: err.status || 502, json: { error: safeError(err) === "unexpected error" ? "Work Tickets hit a problem on the Mac" : err.message } };
+  }
+}
+
 // Returns { status, json } for an /app path, or null for anything else.
-export async function handleApp({ config, method, path, query = new URLSearchParams(), body, fetchFn = fetch, askAgent, listen = transcribe, speak = sayAloud,
-  texts = {}, host }) {
+// listenLocal: always the Mac's own Whisper (see /app/listen).
+export async function handleApp({ config, method, path, query = new URLSearchParams(), body, fetchFn = fetch, askAgent, listen = transcribe, listenLocal = transcribe,
+  speak = sayAloud, texts = {}, work = {}, host }) {
   if (!path.startsWith("/app/")) return null;
+  if (path === "/app/work" || path.startsWith("/app/work/")) return handleWork({ config, method, path, query, body, fetchFn, work });
   const placed = await handlePlaces({ config, method, path, body, host, fetchFn });
   if (placed) return placed;
   const started = Date.now();
@@ -154,7 +190,12 @@ export async function handleApp({ config, method, path, query = new URLSearchPar
     }
     if (method === "POST" && path === "/app/listen") {
       if (typeof body?.audio !== "string" || !body.audio) return { status: 400, json: { error: "Send { audio }" } };
-      return { status: 200, json: { heard: await listen(config, Buffer.from(body.audio, "base64")) } };
+      // { local: true }: words about work tickets (spoken replies, if they come
+      // back). IU19 was promised those are only ever transcribed by the Mac's own
+      // Whisper, so they skip `listen` (which may become a faster cloud
+      // transcriber) and always use listenLocal.
+      const hear = body.local === true ? listenLocal : listen;
+      return { status: 200, json: { heard: await hear(config, Buffer.from(body.audio, "base64")) } };
     }
     if (method === "POST" && path === "/app/speak") {
       const text = String(body?.text || "").trim();

@@ -41,7 +41,7 @@ test("a reminder: pushed without details, shown once, and used up", async () => 
   const items = recentItems(readState(config), T0);
   assert.deepEqual(items.map((i) => [i.place, i.event, i.text]), [["Main building", "arrive", "Grab the projector"]]);
   assert.equal(await speakRecent(config, T0), "At Main building, 10:00 AM: Grab the projector");
-  assert.equal(await speakRecent(config, T0), "No place reminders in the last day.");
+  assert.equal(await speakRecent(config, T0), "No new place reminders.");
   await reportPing(config, 1, "leave", T0 + HOUR);
   assert.equal((await reportPing(config, 1, "arrive", T0 + 2 * HOUR)).ran, 0, "once");
   assert.equal(w.auditRows().filter((r) => r.source === "places").length, 1);
@@ -142,4 +142,19 @@ test("try runs it now without using it up, and without an alert", async () => {
   assert.equal(readState(config).rules[0].doneAt, null);
   assert.equal(describe(readState(config).rules[0], "X"), `next time you get to X, I'll remind you: "Grab it".`);
   await markSeen(config, 1);
+});
+
+test("a hung alert doesn't hold up a job's own clock, and a seen reminder isn't pushed late", async () => {
+  const config = await setup();
+  let up = false;
+  const w = fakeWorld({ ntfy: () => (up ? {} : new Response("no", { status: 500 })) });
+  await addRule(config, { event: "arrive", place: "main building", action: { kind: "remind", text: "x" } }, T0);
+  await reportPing(config, 1, "arrive", T0);
+  await runJobs(config, { now: T0, fetchFn: w.fetchFn });
+  const n = pushes(w).length;
+  await markSeen(config, 1);
+  up = true;
+  await runJobs(config, { now: T0 + 10 * MIN, fetchFn: w.fetchFn });
+  assert.equal(pushes(w).length, n);
+  assert.throws(() => parseDays("mon-wed-fri"), /mon,wed,fri/);
 });

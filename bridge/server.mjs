@@ -156,7 +156,7 @@ export async function handleRequest({ config, body, headers, fetchFn = fetch, so
 // rounded spot there) and never a place link's code.
 export function logPath(url) {
   const path = String(url || "").split("?")[0];
-  return path.startsWith("/at/") ? "/at/..." : path;
+  return path.startsWith("/at/") ? "/at/..." : path.replace(/[0-9a-f]{40,}/gi, "...");
 }
 
 const PLACE_LINK = /^\/at\/([0-9a-f]{48})\/(arrive|leave)\/(\d+)\/?$/;

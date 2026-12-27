@@ -12,7 +12,7 @@
 // reminder is used" and "there is work to do" are saved in one step. Only the
 // newest spot is kept, never a history, and no coordinate is ever printed or
 // logged.
-import { mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
 
@@ -24,8 +24,10 @@ const EDGE_M = 75;               // this far past the circle before it counts as
 const FAR_M = 1000;              // one look is enough when he's this far away
 const SECOND_LOOK_MS = 45_000;
 const DRIFT_MS = 5 * MIN;        // out and back faster than this is GPS drift
-const STALE_LEAVE_MS = 12 * HOUR;
-const TRUST_SHORTCUT_MS = 10 * MIN;
+const SECOND_LOOK_BEFORE_MS = 5 * MIN;   // a second look later than this starts over
+const STALE_LEAVE_MS = 4 * HOUR;
+const BACK_AGAIN_MS = 6 * HOUR;  // not seen for this long, then there: he came back
+const TRUST_SHORTCUT_MS = 2 * HOUR;
 
 const file = (config) => join(config.home, "places.json");
 const iso = (ms) => new Date(ms).toISOString();
@@ -46,27 +48,42 @@ export function readState(config) {
 }
 
 const LOCK_WAIT_MS = 5000;
-const LOCK_STALE_MS = 10_000;
 const sleep = (n) => new Promise((r) => setTimeout(r, n));
+
+// The bridge and the CLI take turns through a lock in an (otherwise empty)
+// SQLite file: when a process dies, the system lets go of its lock at once, so
+// there's never a stale one to clean up.
+async function lock(config) {
+  const { DatabaseSync } = await import("node:sqlite");
+  const db = new DatabaseSync(join(config.home, "places.lock"));
+  for (const until = Date.now() + LOCK_WAIT_MS; ;) {
+    try { db.exec("PRAGMA busy_timeout = 0; BEGIN IMMEDIATE"); return db; }
+    catch (err) {
+      const busy = /locked|busy/i.test(err.message);
+      if (!busy || Date.now() > until) { db.close(); throw busy ? Object.assign(new Error("EDITH is busy. Try again."), { status: 503 }) : err; }
+    }
+    await sleep(10 + Math.random() * 20);
+  }
+}
+
+// Written fully to the disk before it takes the old one's place, so a power cut can't leave it empty.
+function save(config, state) {
+  const tmp = `${file(config)}.new`;
+  const fd = openSync(tmp, "w", 0o600);
+  try { writeFileSync(fd, JSON.stringify(state)); fsyncSync(fd); } finally { closeSync(fd); }
+  renameSync(tmp, file(config));
+}
 
 /** Runs change(state), which must not wait for anything, and saves. The bridge and the CLI take turns. */
 export async function withState(config, change) {
-  const lock = join(config.home, "places.lock");
   mkdirSync(config.home, { recursive: true });
-  for (const until = Date.now() + LOCK_WAIT_MS; ;) {
-    try { mkdirSync(lock); break; } catch (err) { if (err.code !== "EEXIST") throw err; }
-    try { if (Date.now() - statSync(lock).mtimeMs > LOCK_STALE_MS) { rmSync(lock, { recursive: true, force: true }); continue; } } catch { continue; }
-    if (Date.now() > until) throw Object.assign(new Error("EDITH is busy. Try again."), { status: 503 });
-    await sleep(25);
-  }
+  const held = await lock(config);
   try {
     const state = readState(config);
     const out = change(state);
-    const tmp = `${file(config)}.new`;
-    writeFileSync(tmp, JSON.stringify(state), { mode: 0o600 });
-    renameSync(tmp, file(config));
+    save(config, state);
     return out;
-  } finally { rmSync(lock, { recursive: true, force: true }); }
+  } finally { held.close(); }
 }
 
 // ---------------------------------------------------------------------------
@@ -129,15 +146,16 @@ const NO_FIX = `I don't know where you are right now. On your phone, open EDITH'
 export async function savePlaceHere(config, { name, fix = null, radius } = {}, now = Date.now()) {
   return withState(config, (state) => {
     const spot = fix ? readFix(fix, now) : state.last && { ...state.last, at: ms(state.last.at) };
+    if (fix && !spot) throw Object.assign(new Error("The phone doesn't have a fresh spot yet. Wait a moment, then try again."), { status: 400 });
     if (!spot || now - spot.at > 5 * MIN) throw Object.assign(new Error(NO_FIX), { status: 400 });
     if (spot.accuracy > 100) {
       throw Object.assign(new Error(`The phone isn't sure where you are (within ${Math.round(spot.accuracy)} meters). Go outside or wait a minute, then try again.`), { status: 400 });
     }
-    const same = state.places.find((x) => namesOf(x).includes(norm(name)));
+    const same = state.places.find((x) => namesOf(x).includes(norm(clean(name))));
     const p = same || newPlace(state, clean(name), [], null);
     Object.assign(p, { lat: spot.lat, lon: spot.lon, radius: radiusOf(radius) ?? p.radius });
     // He's there now, so nothing runs until he has left and come back.
-    state.here[p.id] = { in: true, since: iso(now), seen: iso(now), by: "app", outSince: null };
+    state.here[p.id] = { in: true, since: iso(now), seen: iso(now), by: "app", agreed: true, outSince: null };
     return `Saved. ${p.name} is where you are now, give or take ${p.radius} meters.`;
   });
 }
@@ -232,23 +250,35 @@ export function applyFix(state, raw, now = Date.now()) {
       state.here[p.id] = { in: isIn, since: iso(at), seen: iso(at), by: "app", outSince: null };
       continue;
     }
-    // The iPhone just said otherwise, and it watches the place all the time.
-    if (h.by === "shortcut" && h.in !== isIn && at - ms(h.since) < TRUST_SHORTCUT_MS) continue;
+    // The iPhone's circle and this one differ, so right after it says "arrived"
+    // the app may still see him outside (or the reverse). Its word stands until
+    // the app has seen the same thing once.
+    if (h.by === "shortcut" && !h.agreed) {
+      if (h.in === isIn) h.agreed = true;
+      else if (at - ms(h.since) < TRUST_SHORTCUT_MS) continue;
+    }
     if (isIn) {
       h.outSince = null;
-      if (h.in) { h.seen = iso(at); continue; }
+      if (h.in) {
+        // The app can't see him leave while it's closed. Without an iPhone
+        // Shortcut for this, "there again after hours" is the only sign.
+        const back = !p.shortcut.arrive && !fix.moving && at - ms(h.seen) >= BACK_AGAIN_MS;
+        h.seen = iso(at);
+        if (back) { h.since = iso(at); events.push({ placeId: p.id, event: "arrive", at }); }
+        continue;
+      }
       if (fix.moving) continue;                          // driving past
       const away = at - ms(h.since);
       Object.assign(h, { in: true, since: iso(at), seen: iso(at), by: "app" });
       if (away >= DRIFT_MS) events.push({ placeId: p.id, event: "arrive", at });
     } else {
       if (!h.in) { h.seen = iso(at); continue; }
-      const far = d - accuracy > FAR_M;
-      if (!h.outSince) { h.outSince = iso(at); if (!far) continue; }
+      const far = d - accuracy > FAR_M && accuracy <= 50;
+      if (!h.outSince || at - ms(h.outSince) > SECOND_LOOK_BEFORE_MS) { h.outSince = iso(at); if (!far) continue; }
       else if (!far && at - ms(h.outSince) < SECOND_LOOK_MS) continue;
       const lastSeen = ms(h.seen);
       Object.assign(h, { in: false, since: h.outSince, seen: iso(at), by: "app", outSince: null });
-      // Not seen there for half a day (the Mac was off, say): too late to call it leaving.
+      // Not seen there for hours (EDITH was closed, say): too late to call it leaving.
       if (at - lastSeen <= STALE_LEAVE_MS) events.push({ placeId: p.id, event: "leave", at });
     }
   }
@@ -260,6 +290,6 @@ export function applyPing(state, placeId, event, now = Date.now()) {
   const p = state.places.find((x) => x.id === placeId);
   if (!p) throw Object.assign(new Error("EDITH doesn't know that place any more. Copy a new link from the app."), { status: 404 });
   p.shortcut[event] = iso(now);
-  state.here[p.id] = { in: event === "arrive", since: iso(now), seen: iso(now), by: "shortcut", outSince: null };
+  state.here[p.id] = { in: event === "arrive", since: iso(now), seen: iso(now), by: "shortcut", agreed: false, outSince: null };
   return [{ placeId, event, at: now }];
 }

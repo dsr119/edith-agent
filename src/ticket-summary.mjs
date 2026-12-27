@@ -9,7 +9,6 @@
 // could quote a ticket.
 const DAY = 86_400_000;
 const NY = "America/New_York";
-const NOT_CONNECTED = /n[o']t connected|sign.?in|signed in/i;
 
 const loadWork = () => import("./work.mjs");
 
@@ -24,13 +23,13 @@ export function nyMidnight(now) {
 }
 
 function sinceLabel(from, now, first) {
-  if (first) return "today";
+  const today = from.toLocaleDateString("en-CA", { timeZone: NY }) === now.toLocaleDateString("en-CA", { timeZone: NY });
+  if (first && today) return "today";
   const time = from.toLocaleTimeString("en-US", { timeZone: NY, hour: "numeric", minute: "2-digit" });
-  const day = (d) => d.toLocaleDateString("en-CA", { timeZone: NY });
-  return day(from) === day(now) ? `${time} today` : `${from.toLocaleDateString("en-US", { timeZone: NY, weekday: "short" })} ${time}`;
+  return today ? `since ${time} today` : `since ${from.toLocaleDateString("en-US", { timeZone: NY, weekday: "short" })} ${time}`;
 }
 
-const didSomething = (t) => (Array.isArray(t?.did) ? t.did.length > 0 : Boolean(String(t?.did ?? "").trim()));
+const didSomething = (t) => Boolean(t?.did?.length || t?.notes?.length);
 
 function within(promise, limit) {
   let timer;
@@ -38,31 +37,31 @@ function within(promise, limit) {
   return Promise.race([promise, late]).finally(() => clearTimeout(timer));
 }
 
-const codeFor = (err, otherwise) =>
-  (err?.code === "not_connected" || NOT_CONNECTED.test(String(err?.message || "")) ? "not_connected" : otherwise);
-
 /**
- * since: when the last summary's work began to be read, or null. beforeSend
+ * since: when the last summary's work began to be read, or null: then it's the
+ * day he first arrived (arrived), which a retry past midnight must not move. beforeSend
  * runs just before the email goes out, so a crash in the middle is noticed.
  * Never throws. Resolves to { result: "sent", count, began } or { result } with
  * nothing | not_connected | load_failed | rejected (surely not sent) | unknown.
  */
-export async function sendTicketSummary(config, { since = null, now = new Date(), beforeSend = async () => {}, work = loadWork, timeoutMs = 60_000 } = {}) {
+export async function sendTicketSummary(config, { since = null, arrived = null, now = new Date(), beforeSend = async () => {}, work = loadWork, timeoutMs = 60_000 } = {}) {
   let mod;
   try { mod = await work(); } catch { return { result: "not_connected" }; }
 
   let mail, count;
   try {
-    const from = since ? new Date(Math.max(Date.parse(since), now.getTime() - 7 * DAY)) : nyMidnight(now);
-    const { tickets } = await within(mod.workSince(config, from), timeoutMs);
+    const from = since ? new Date(Math.max(Date.parse(since), now.getTime() - 14 * DAY)) : nyMidnight(new Date(arrived || now));
+    const { tickets } = await within(mod.workSince(config, from, now), timeoutMs);
     const mine = tickets.filter(didSomething);
     if (!mine.length) return { result: "nothing" };
     count = mine.length;
     mail = await mod.ticketSummary(mine, sinceLabel(from, now, !since));
     await beforeSend();
-  } catch (err) { return { result: codeFor(err, "load_failed") }; }
+  } catch (err) { return { result: err?.work && err.status === 401 ? "not_connected" : "load_failed" }; }   // work.mjs: 401 is no mailbox, or its password refused
 
+  // Only work.mjs's own checks before anything is sent (400) are surely "not
+  // sent". After any other failure the email may have gone out.
   try { await within(mod.sendSelf(config, { subject: mail.subject, text: mail.text }), timeoutMs); }
-  catch (err) { return { result: err?.notSent === true ? "rejected" : codeFor(err, "unknown") }; }
+  catch (err) { return { result: err?.work && err.status === 400 ? "rejected" : "unknown" }; }
   return { result: "sent", count, began: now.toISOString() };
 }

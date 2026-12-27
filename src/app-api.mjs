@@ -14,6 +14,7 @@
 //   GET  /app/hub?lat=&lon= the hub's home screen: API credits left, weather, open to-dos
 //   /app/texts...           the Texts app: conversations, reply ideas, sending (texts-app.mjs)
 //   /app/mail               the Email app and Alerts: the last two days of sorted email (mail-app.mjs)
+//   /app/places, /app/where, /app/reminders...  places and location reminders (places-app.mjs)
 //
 // The app runs in the Even app's web view, so answers carry CORS headers
 // (the bridge adds them) and writes are audited as source "todo-app".
@@ -26,6 +27,7 @@ import { speak as sayAloud } from "./speak.mjs";
 import { hubInfo } from "./hub.mjs";
 import { appMail } from "./mail-app.mjs";
 import { appChat, appChats, appDraft, appSend, appSuggest } from "./texts-app.mjs";
+import { handlePlaces } from "./places-app.mjs";
 
 const nyDate = (now = new Date()) => now.toLocaleDateString("en-CA", { timeZone: "America/New_York" });
 
@@ -83,8 +85,10 @@ export async function appBoard(config, fetchFn = fetch, now = new Date()) {
 
 // Returns { status, json } for an /app path, or null for anything else.
 export async function handleApp({ config, method, path, query = new URLSearchParams(), body, fetchFn = fetch, askAgent, listen = transcribe, speak = sayAloud,
-  texts = {} }) {
+  texts = {}, host }) {
   if (!path.startsWith("/app/")) return null;
+  const placed = await handlePlaces({ config, method, path, body, host, fetchFn });
+  if (placed) return placed;
   const started = Date.now();
   try {
     if (method === "GET" && path === "/app/todos") {
@@ -170,7 +174,7 @@ export async function handleApp({ config, method, path, query = new URLSearchPar
     }
     return { status: 404, json: { error: "No such app endpoint" } };
   } catch (err) {
-    await audit(config, { source: "todo-app", kind: "error", name: `${method} ${path}`, input: body?.audio ? { audio: `${body.audio.length} characters` } : body ?? null,
+    await audit(config, { source: "todo-app", kind: "error", name: `${method} ${path}`, input: body?.audio ? { audio: `${body.audio.length} characters` } : body && ("lat" in body || "lon" in body) ? { spot: "left out" } : body ?? null,
       ok: false, error: err.message, ms: Date.now() - started }, fetchFn).catch(() => {});
     return { status: err.status || (/^No to-do/.test(err.message) ? 404 : 502), json: { error: err.message } };
   }

@@ -9,6 +9,7 @@
 //   POST /app/projects/move { id, status } moves a card to another column
 //   POST /app/listen        { audio } 16 kHz mono 16-bit PCM, base64 -> { heard }
 //   POST /app/ask           { text, location } -> { say, done }, from OpenClaw
+//   POST /app/speak         { text } -> { audio } EDITH's words as AAC (m4a), base64, for the AirPod
 //   GET  /app/screen        the screen EDITH asked for in the last minute
 //   GET  /app/hub?lat=&lon= the hub's home screen: API credits left, weather, open to-dos
 //   /app/texts...           the Texts app: conversations, reply ideas, sending (texts-app.mjs)
@@ -21,6 +22,7 @@ import { query, query as d1Query } from "./d1.mjs";
 import { STATUSES, updateTodo } from "./todo.mjs";
 import { currentScreen } from "./screen.mjs";
 import { transcribe } from "./listen.mjs";
+import { speak as sayAloud } from "./speak.mjs";
 import { hubInfo } from "./hub.mjs";
 import { appMail } from "./mail-app.mjs";
 import { appChat, appChats, appDraft, appSend, appSuggest } from "./texts-app.mjs";
@@ -80,7 +82,7 @@ export async function appBoard(config, fetchFn = fetch, now = new Date()) {
 }
 
 // Returns { status, json } for an /app path, or null for anything else.
-export async function handleApp({ config, method, path, query = new URLSearchParams(), body, fetchFn = fetch, askAgent, listen = transcribe,
+export async function handleApp({ config, method, path, query = new URLSearchParams(), body, fetchFn = fetch, askAgent, listen = transcribe, speak = sayAloud,
   texts = {} }) {
   if (!path.startsWith("/app/")) return null;
   const started = Date.now();
@@ -149,6 +151,11 @@ export async function handleApp({ config, method, path, query = new URLSearchPar
     if (method === "POST" && path === "/app/listen") {
       if (typeof body?.audio !== "string" || !body.audio) return { status: 400, json: { error: "Send { audio }" } };
       return { status: 200, json: { heard: await listen(config, Buffer.from(body.audio, "base64")) } };
+    }
+    if (method === "POST" && path === "/app/speak") {
+      const text = String(body?.text || "").trim();
+      if (!text) return { status: 400, json: { error: "Send { text }" } };
+      return { status: 200, json: { audio: await speak(config, text), type: "audio/mp4" } };
     }
     if (method === "POST" && path === "/app/ask") {
       const text = String(body?.text || "").trim();

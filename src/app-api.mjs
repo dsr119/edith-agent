@@ -14,6 +14,7 @@
 //   GET  /app/hub?lat=&lon= the hub's home screen: API credits left, weather, open to-dos
 //   /app/texts...           the Texts app: conversations, reply ideas, sending (texts-app.mjs)
 //   /app/mail               the Email app and Alerts: the last two days of sorted email (mail-app.mjs)
+//   /app/places, /app/where, /app/reminders...  places and location reminders (places-app.mjs)
 //   GET  /app/work[?fresh=1] Work Tickets: { connected, at, stale?, problem?, mine, queue } (work.mjs)
 //   POST /app/work/check    { id, undo } checks a ticket off (or back on)
 //   GET  /app/work/day?date=YYYY-MM-DD  what Doug did on tickets that New York day
@@ -33,6 +34,7 @@ import { hubInfo } from "./hub.mjs";
 import { appMail } from "./mail-app.mjs";
 import { appWork, checkOff, safeError, workDay } from "./work.mjs";
 import { appChat, appChats, appDraft, appSend, appSuggest } from "./texts-app.mjs";
+import { handlePlaces } from "./places-app.mjs";
 
 const nyDate = (now = new Date()) => now.toLocaleDateString("en-CA", { timeZone: "America/New_York" });
 
@@ -118,9 +120,11 @@ async function handleWork({ config, method, path, query, body, fetchFn, work = {
 // Returns { status, json } for an /app path, or null for anything else.
 // listenLocal: always the Mac's own Whisper (see /app/listen).
 export async function handleApp({ config, method, path, query = new URLSearchParams(), body, fetchFn = fetch, askAgent, listen = transcribe, listenLocal = transcribe,
-  speak = sayAloud, texts = {}, work = {} }) {
+  speak = sayAloud, texts = {}, work = {}, host }) {
   if (!path.startsWith("/app/")) return null;
   if (path === "/app/work" || path.startsWith("/app/work/")) return handleWork({ config, method, path, query, body, fetchFn, work });
+  const placed = await handlePlaces({ config, method, path, body, host, fetchFn });
+  if (placed) return placed;
   const started = Date.now();
   try {
     if (method === "GET" && path === "/app/todos") {
@@ -211,7 +215,7 @@ export async function handleApp({ config, method, path, query = new URLSearchPar
     }
     return { status: 404, json: { error: "No such app endpoint" } };
   } catch (err) {
-    await audit(config, { source: "todo-app", kind: "error", name: `${method} ${path}`, input: body?.audio ? { audio: `${body.audio.length} characters` } : body ?? null,
+    await audit(config, { source: "todo-app", kind: "error", name: `${method} ${path}`, input: body?.audio ? { audio: `${body.audio.length} characters` } : body && ("lat" in body || "lon" in body) ? { spot: "left out" } : body ?? null,
       ok: false, error: err.message, ms: Date.now() - started }, fetchFn).catch(() => {});
     return { status: err.status || (/^No to-do/.test(err.message) ? 404 : 502), json: { error: err.message } };
   }

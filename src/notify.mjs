@@ -10,6 +10,7 @@ export async function notify(config, { message, title = "EDITH", priority = "def
     method: "POST",
     headers,
     body: String(message),
+    signal: AbortSignal.timeout(10_000),   // a connection that hangs must not hold up what comes after
   });
   if (!res.ok) throw new Error(`ntfy said ${res.status}`);
   return { sent: true };

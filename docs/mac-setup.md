@@ -295,6 +295,38 @@ the last top-up minus what's been spent since (Anthropic's spend numbers run
    `"weather": { "lat": 41.41, "lon": -75.66 }` with your own spot.
 4. Restart the bridge: `launchctl kickstart -k gui/$(id -u)/com.edith.bridge`.
 
+### Places and location reminders
+
+Doug names places and tells EDITH what to do when he gets there or leaves:
+"When I get back to main building, email me what I did on tickets", "Next time I
+leave Valley, remind me to lock the back door". `edith place` and `edith when`
+(skill `edith-places`) set them up; the bridge does the rest, so nothing new is
+loaded in launchd. It looks for waiting work every 30 seconds.
+
+How the Mac hears he arrived, either way works and both can be on:
+
+1. **An iPhone Shortcut** (works with the phone locked and EDITH closed). On the
+   phone, EDITH settings, Places, copy the place's arrive link. Shortcuts,
+   Automation, +, Arrive, pick the spot, Run Immediately, Next, New Blank
+   Automation, add "Get Contents of URL", paste the link. Tap Play once: it should
+   say "OK. EDITH knows you arrived at ...". Same again with Leave. The link's
+   code can only say "arrived" or "left", nothing else; it's not the glasses code.
+2. **The glasses app, while it's open**, if "Notice when I arrive and leave" is on
+   in its settings: it sends the phone's spot about once a minute. A place needs a
+   saved spot for this ("Save where I am now as ..." on the phone).
+
+- Everything is in `~/.edith/places.json` (mode 600): places, whether he's there,
+  the newest spot only (no history), the reminders and their unfinished work. Spots
+  and link codes never go in a log or the audit log.
+- A reminder can remind him, email him his ticket summary, show his to-dos or give
+  his briefing. Nothing else: no texts or email to anyone else.
+- The ticket summary is built by plain code from his work tickets (`src/work.mjs`)
+  and sent to his own work address. Ticket titles, names and notes stay in memory
+  while it's sent: never on disk, in the audit log, in an alert or with a model.
+  Until work email is connected, it waits and says so.
+- While the Mac is off, or waiting at its login screen after a power cut, arrivals
+  from the Shortcut are lost (the iPhone doesn't retry).
+
 ### Work Tickets (IU19 helpdesk, on the glasses)
 
 The glasses' Work Tickets app reads IU19 helpdesk email that is forwarded to a

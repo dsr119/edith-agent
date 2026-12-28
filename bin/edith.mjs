@@ -21,6 +21,11 @@
 //   edith texts | texts with "Mike" [--about "what time tonight?"] | texts check      (unread texts, one person's, and the timer's look)
 //   edith mail [--hours 24] [--all]     (new email in every account, sorted; read-only)
 //   edith mail read 12 | check | accounts | add <address> [--host ...] | remove <address> | key
+//   edith place [list] | add "Main building" [--alias "IU,the office"] [--radius 150] [--here] | here "Main building"
+//   edith place edit "Main building" [--title ...] [--alias ...] [--radius ...] | delete "Main building"
+//   edith when [list] | recent | pause 3 | resume 3 | delete 3 | try 3 | send-tickets
+//   edith when arrive|leave "<place>" remind "<words>" | tickets | todos [--tag iu19] | briefing
+//              [--once | --every] [--days mon-fri] [--between 08:00-17:00]
 //   edith work connect <address> [--host ...] | status | today | disconnect
 //                                       (IU19 helpdesk tickets from their own mailbox; only typed
 //                                       by a person in Terminal, never by EDITH's agent, and
@@ -43,6 +48,8 @@ import { text as sendText } from "../src/imessage.mjs";
 import { setScreen } from "../src/screen.mjs";
 import { addAccount, checkMail, hostFor, readMail, recentMail, removeAccount, setKey, speakMail } from "../src/mail.mjs";
 import { checkTexts, textsWith, unreadTexts } from "../src/texts.mjs";
+import { addPlace, editPlace, readState, removePlace, savePlaceHere, speakPlaces } from "../src/places.mjs";
+import { addRule, removeRule, sendTicketsNow, setPaused, speakRecent, speakRules, tryRule } from "../src/reminders.mjs";
 import { connect as workConnect, disconnect as workDisconnect, nyDate, status as workStatus, ticketSummary, workDay } from "../src/work.mjs";
 
 const OPTIONS = {
@@ -68,6 +75,13 @@ const OPTIONS = {
   yes: { type: "boolean" },
   host: { type: "string" },
   hours: { type: "string" },
+  once: { type: "boolean" },
+  every: { type: "boolean" },
+  days: { type: "string" },
+  between: { type: "string" },
+  alias: { type: "string" },
+  radius: { type: "string" },
+  here: { type: "boolean" },
 };
 
 const readStdin = () => readFileSync(0, "utf8");
@@ -84,7 +98,7 @@ export async function run(argv, { config = loadConfig(), fetchFn = fetch, out = 
   const { values: o, positionals: typed } = parseArgs({ args: argv, options: OPTIONS, allowPositionals: true });
   const p = typed.map((a) => (a === "-" ? stdin().trim() : a));
   const [cmd, sub, ...rest] = p;
-  const name = [cmd, ["todo", "project", "mail"].includes(cmd) ? sub : null].filter(Boolean).join(" ");
+  const name = [cmd, ["todo", "project", "mail", "place", "when"].includes(cmd) ? sub : null].filter(Boolean).join(" ");
   const started = Date.now();
   const input = { args: p.slice(1), options: o };
   let output;
@@ -176,6 +190,10 @@ async function dispatch(cmd, sub, rest, o, config, fetchFn) {
       return lookupSpec(config, [sub, ...rest].filter(Boolean).join(" "), fetchFn);
     case "todo":
       return todo(sub, rest, o, config, fetchFn);
+    case "place":
+      return place(sub, rest, o, config);
+    case "when":
+      return when(sub, rest, o, config, fetchFn);
     case "project":
       return project(sub, rest, o, config, fetchFn);
     case "notify":
@@ -189,9 +207,9 @@ async function dispatch(cmd, sub, rest, o, config, fetchFn) {
       return check(config, fetchFn);
     case undefined:
     case "help":
-      return "Commands: shop, spec, show, briefing, mail, text, texts, todo, project, notify, log, check (and, in Terminal only, work). See the top of bin/edith.mjs.";
+      return "Commands: shop, spec, show, briefing, mail, text, texts, todo, project, place, when, notify, log, check (and, in Terminal only, work). See the top of bin/edith.mjs.";
     default:
-      throw new Error(`Unknown command "${cmd}". Try: shop, spec, show, briefing, mail, text, texts, todo, project, notify, log, check`);
+      throw new Error(`Unknown command "${cmd}". Try: shop, spec, show, briefing, mail, text, texts, todo, project, place, when, notify, log, check`);
   }
 }
 
@@ -219,6 +237,56 @@ async function todo(sub, rest, o, config, fetchFn) {
       return `Deleted #${(await removeTodo(config, id, fetchFn)).id}`;
     default:
       throw new Error(`Unknown todo command "${sub}". Try: list, add, done, undo, edit, delete`);
+  }
+}
+
+// Places print names only: what's printed here also goes to the audit log, so never a spot or a link.
+async function place(sub, rest, o, config) {
+  const name = rest.join(" ");
+  switch (sub) {
+    case "list":
+    case undefined:
+      return speakPlaces(readState(config));
+    case "add":
+      if (o.here) return savePlaceHere(config, { name, radius: o.radius });
+      return addPlace(config, { name, aliases: o.alias, radius: o.radius });
+    case "here":
+      return savePlaceHere(config, { name, radius: o.radius });
+    case "edit":
+      return editPlace(config, name, { title: o.title, aliases: o.alias, radius: o.radius });
+    case "delete":
+      return removePlace(config, name);
+    default:
+      throw new Error(`Unknown place command "${sub}". Try: list, add, here, edit, delete`);
+  }
+}
+
+async function when(sub, rest, o, config, fetchFn) {
+  switch (sub) {
+    case "list":
+    case undefined:
+      return speakRules(readState(config));
+    case "recent":
+      return speakRecent(config);
+    case "pause":
+    case "resume":
+      return setPaused(config, rest[0], sub === "pause");
+    case "delete":
+      return removeRule(config, rest[0]);
+    case "send-tickets":
+      return sendTicketsNow(config, { fetchFn });
+    case "try":
+      return tryRule(config, rest[0], { fetchFn });
+    case "arrive":
+    case "leave": {
+      const [where, kind, ...words] = rest;
+      if (!where || !kind) throw new Error(`Say: edith when ${sub} "<place>" remind "<words>" | tickets | todos | briefing`);
+      if (o.once && o.every) throw new Error("Either --once or --every, not both");
+      const once = o.once ? true : o.every ? false : undefined;
+      return addRule(config, { event: sub, place: where, action: { kind, text: words.join(" "), tag: o.tag }, once, days: o.days, between: o.between });
+    }
+    default:
+      throw new Error(`Unknown when command "${sub}". Try: list, arrive, leave, recent, pause, resume, delete, try, send-tickets`);
   }
 }
 

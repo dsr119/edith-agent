@@ -11,7 +11,7 @@ export async function appointmentsOn(config, day, fetchFn = fetch) {
   const { url, key } = { ...SHOP_DB, ...(config.shopDb || {}) };
   const res = await fetchFn(`${url}/rest/v1/appointments?select=customer_name,service,location,appt_time,completed` +
     `&deleted_at=is.null&appt_date=eq.${day}&order=appt_time.asc.nullslast&limit=200`,
-  { headers: { apikey: key, Authorization: `Bearer ${key}` } });
+  { headers: { apikey: key, Authorization: `Bearer ${key}` }, signal: AbortSignal.timeout(15_000) });
   if (!res.ok) throw new Error(`the schedule said ${res.status}`);
   return res.json();
 }

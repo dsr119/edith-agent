@@ -14,7 +14,7 @@
     "mic-test": "node tools/mic-test.mjs"
   },
   "engines": {
-    "node": ">=20"
+    "node": ">=22.5"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.25.0",

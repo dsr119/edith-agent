@@ -24,6 +24,8 @@ import { handleApp } from "../src/app-api.mjs";
 import { MIRROR_PAGE, readShot, takeShot } from "../src/mirror.mjs";
 import { loadTurns, prefixLastUser, recordOpenClawTurn, routeFor, shopTurn } from "../src/shop-fast.mjs";
 import { bridgeLine } from "../src/timing.mjs";
+import { readState } from "../src/places.mjs";
+import { reportPing, runJobs } from "../src/reminders.mjs";
 
 const ON_IT = "On it. I'll send the answer to your phone.";
 
@@ -36,7 +38,7 @@ export const GLASSES_STYLE =
   "When there are several items, put them in one sentence separated by commas or semicolons. " +
   "If you need to ask Doug something, the question is your reply; never use a tool that waits for his answer, because the glasses can't show it. " +
   "Pass on only what Doug said: never answer a question for him or add a price, name or yes he didn't give. " +
-  "Doug's texts (iMessage), email, to-dos, shop and spec sheets are all reached with the `edith` command, each described in its edith- skill. " +
+  "Doug's texts (iMessage), email, to-dos, places and reminders, shop and spec sheets are all reached with the `edith` command, each described in its edith- skill. " +
   "Never say you can't see or do one of these without running its command first in this turn, whatever earlier messages in this chat say: what you can do changes. " +
   "Don't apologise for or mention earlier answers; just answer the question.";
 
@@ -180,6 +182,35 @@ export async function handleRequest({ config, body, headers, fetchFn = fetch, so
   return out;
 }
 
+// What a request's log line shows: never the query (the hub's weather sends a
+// rounded spot there) and never a place link's code.
+export function logPath(url) {
+  const path = String(url || "").split("?")[0];
+  return path.startsWith("/at/") ? "/at/..." : path.replace(/[0-9a-f]{40,}/gi, "...");
+}
+
+const PLACE_LINK = /^\/at\/([0-9a-f]{48})\/(arrive|leave)\/(\d+)\/?$/;
+
+// An iPhone Shortcut's "I arrived" / "I left". Its code can do this and nothing
+// else, so the glasses code (which opens texts) never goes into Shortcuts.
+async function placeLink(config, req, res, fetchFn) {
+  const say = (status, text) => {
+    res.writeHead(status, { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" });
+    res.end(text);
+  };
+  const m = PLACE_LINK.exec(String(req.url || "").split("?")[0]);
+  let code = "";
+  try { code = readState(config).code; } catch { /* a damaged file: no link works */ }
+  if (!m || !["GET", "POST"].includes(req.method) || !sameToken(m[1], code)) return say(404, "Not a working link.");
+  try {
+    const { place } = await reportPing(config, Number(m[3]), m[2]);
+    say(200, `OK. EDITH knows you ${m[2] === "arrive" ? "arrived at" : "left"} ${place}.`);
+  } catch (err) {
+    return say(err.status === 404 ? 404 : 503, err.status === 404 ? err.message : "EDITH is busy. Try again.");
+  }
+  runJobs(config, { fetchFn }).catch((err) => console.error(`Place reminders: ${err.message}`));
+}
+
 export function createBridge(config = loadConfig(), fetchFn = fetch) {
   if (!config.bridge.glassesToken) throw new Error("Set bridge.glassesToken in ~/.edith/config.json first");
   return createServer(async (req, res) => {
@@ -190,8 +221,8 @@ export function createBridge(config = loadConfig(), fetchFn = fetch) {
     res.on("finish", () => {
       // The mirror sends a copy on every swipe; only its failures are worth a line.
       if (String(req.url || "").startsWith("/app/mirror") && res.statusCode < 400) return;
-      const auth = req.headers.authorization ? (authed() ? "token ok" : "wrong token") : "no token";
-      console.log(`${new Date().toISOString()} ${req.socket.remoteAddress} ${req.method} ${req.url} ${auth} -> ${res.statusCode} (${Date.now() - t0}ms)`);
+      const auth = String(req.url || "").startsWith("/at/") ? "place link" : req.headers.authorization ? (authed() ? "token ok" : "wrong token") : "no token";
+      console.log(`${new Date().toISOString()} ${req.socket.remoteAddress} ${req.method} ${logPath(req.url)} ${auth} -> ${res.statusCode} (${Date.now() - t0}ms)`);
     });
     // The glasses app runs in the Even app's web view, a different origin:
     // it needs CORS, and its Authorization header makes the browser ask first.
@@ -213,6 +244,7 @@ export function createBridge(config = loadConfig(), fetchFn = fetch) {
       res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store", "X-Frame-Options": "DENY" });
       return res.end(MIRROR_PAGE);
     }
+    if (String(req.url || "").startsWith("/at/")) return placeLink(config, req, res, fetchFn);
     if (!authed()) return send(401, { error: { message: "Wrong token" } });
     const path = String(req.url || "").split("?")[0].replace(/\/+$/, "");
     if (path.startsWith("/app/")) {
@@ -227,7 +259,7 @@ export function createBridge(config = loadConfig(), fetchFn = fetch) {
         const r = req.method === "POST" ? takeShot(appBody) : await readShot(query.get("after"));
         return send(r.status, r.json);
       }
-      const r = await handleApp({ config, method: req.method, path, query, body: appBody, fetchFn,
+      const r = await handleApp({ config, method: req.method, path, query, body: appBody, fetchFn, host: req.headers.host,
         // Hold-to-talk in the app gets the same agent and the same daily
         // conversation as "Hey Even".
         askAgent: async (messages, { location, turn } = {}) => {
@@ -269,4 +301,8 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     const giveUp = new Promise((r) => setTimeout(r, 3000).unref());
     Promise.race([auditIdle(), giveUp]).finally(() => process.exit(0));
   });
+  // Place reminders that are waiting (a retry, or work left when the Mac went off).
+  const due = () => runJobs(config).catch((err) => console.error(`Place reminders: ${err.message}`));
+  due();
+  setInterval(due, 30_000).unref();
 }

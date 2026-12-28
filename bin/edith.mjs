@@ -21,6 +21,15 @@
 //   edith texts | texts with "Mike" [--about "what time tonight?"] | texts check      (unread texts, one person's, and the timer's look)
 //   edith mail [--hours 24] [--all]     (new email in every account, sorted; read-only)
 //   edith mail read 12 | check | accounts | add <address> [--host ...] | remove <address> | key
+//   edith place [list] | add "Main building" [--alias "IU,the office"] [--radius 150] [--here] | here "Main building"
+//   edith place edit "Main building" [--title ...] [--alias ...] [--radius ...] | delete "Main building"
+//   edith when [list] | recent | pause 3 | resume 3 | delete 3 | try 3 | send-tickets
+//   edith when arrive|leave "<place>" remind "<words>" | tickets | todos [--tag iu19] | briefing
+//              [--once | --every] [--days mon-fri] [--between 08:00-17:00]
+//   edith work connect <address> [--host ...] | status | today | disconnect
+//                                       (IU19 helpdesk tickets from their own mailbox; only typed
+//                                       by a person in Terminal, never by EDITH's agent, and
+//                                       what it prints is never audited)
 //   edith log [--limit 20] [--errors] [--since 2026-12-20]
 //   edith check
 import { readFileSync } from "node:fs";
@@ -37,8 +46,11 @@ import { lookupSpec } from "../src/spec.mjs";
 import { sendBriefing } from "../src/briefing.mjs";
 import { text as sendText } from "../src/imessage.mjs";
 import { setScreen } from "../src/screen.mjs";
-import { addAccount, checkMail, readMail, recentMail, removeAccount, setKey, speakMail } from "../src/mail.mjs";
+import { addAccount, checkMail, hostFor, readMail, recentMail, removeAccount, setKey, speakMail } from "../src/mail.mjs";
 import { checkTexts, textsWith, unreadTexts } from "../src/texts.mjs";
+import { addPlace, editPlace, readState, removePlace, savePlaceHere, speakPlaces } from "../src/places.mjs";
+import { addRule, removeRule, sendTicketsNow, setPaused, speakRecent, speakRules, tryRule } from "../src/reminders.mjs";
+import { connect as workConnect, disconnect as workDisconnect, nyDate, status as workStatus, ticketSummary, workDay } from "../src/work.mjs";
 
 const OPTIONS = {
   location: { type: "string" },
@@ -63,6 +75,13 @@ const OPTIONS = {
   yes: { type: "boolean" },
   host: { type: "string" },
   hours: { type: "string" },
+  once: { type: "boolean" },
+  every: { type: "boolean" },
+  days: { type: "string" },
+  between: { type: "string" },
+  alias: { type: "string" },
+  radius: { type: "string" },
+  here: { type: "boolean" },
 };
 
 const readStdin = () => readFileSync(0, "utf8");
@@ -71,11 +90,15 @@ const readStdin = () => readFileSync(0, "utf8");
 // and the price is gone without an error. These gaps are what that leaves behind.
 const SHELL_ATE_IT = /^\s+\S|\S\s{2,}\S|\s[.,](\s|$)/;
 
-export async function run(argv, { config = loadConfig(), fetchFn = fetch, out = console.log, stdin = readStdin } = {}) {
+const hasTerminal = () => Boolean(process.stdin.isTTY && process.stdout.isTTY);
+
+export async function run(argv, { config = loadConfig(), fetchFn = fetch, out = console.log, stdin = readStdin, tty = hasTerminal(), env = process.env,
+  workDeps = {}, askPassword = askHidden } = {}) {
+  if (argv[0] === "work") return runWork(argv.slice(1), { config, fetchFn, out, tty, env, workDeps, askPassword });
   const { values: o, positionals: typed } = parseArgs({ args: argv, options: OPTIONS, allowPositionals: true });
   const p = typed.map((a) => (a === "-" ? stdin().trim() : a));
   const [cmd, sub, ...rest] = p;
-  const name = [cmd, ["todo", "project", "mail"].includes(cmd) ? sub : null].filter(Boolean).join(" ");
+  const name = [cmd, ["todo", "project", "mail", "place", "when"].includes(cmd) ? sub : null].filter(Boolean).join(" ");
   const started = Date.now();
   const input = { args: p.slice(1), options: o };
   let output;
@@ -93,6 +116,52 @@ export async function run(argv, { config = loadConfig(), fetchFn = fetch, out = 
   } catch (err) {
     out(`Error: ${err.message}`);
     await audit(config, { requestId: process.env.EDITH_REQUEST_ID, source: "openclaw", kind: "tool", name: name || "(none)", input, ok: false, error: err.message, ms: Date.now() - started }, fetchFn);
+    return 1;
+  }
+}
+
+// Work Tickets from Terminal. Ticket text was promised to IU19 never to reach an
+// outside AI, so these refuse to run for EDITH's own agent (OpenClaw sets
+// EDITH_REQUEST_ID, and has no terminal), and the audit gets the command and
+// whether it worked, never what it printed.
+async function runWork(args, { config, fetchFn, out, tty, env, workDeps, askPassword }) {
+  const hostAt = args.indexOf("--host");
+  const host = hostAt >= 0 ? args[hostAt + 1] : undefined;
+  const [sub, ...rest] = hostAt >= 0 ? [...args.slice(0, hostAt), ...args.slice(hostAt + 2)] : args;
+  const name = `work ${["connect", "status", "today", "disconnect"].includes(sub) ? sub : "?"}`;
+  const started = Date.now();
+  const log = (ok) => audit(config, { source: "cli", kind: "tool", agent: "person", name, input: null, output: null, ok,
+    error: ok ? null : "failed", ms: Date.now() - started }, fetchFn).catch(() => {});
+  if (!tty || env.EDITH_REQUEST_ID) {
+    out("Error: edith work only runs when typed in Terminal on the Mac by a person, not by EDITH.");
+    await log(false);
+    return 1;
+  }
+  try {
+    switch (sub) {
+      case "connect": {
+        if (rest.length !== 1 || (hostAt >= 0 && !host)) throw new Error("Usage: edith work connect <address> [--host <IMAP server>]");
+        const password = await askPassword(`App password for ${rest[0]}: `);
+        out(await workConnect(config, { address: rest[0], host, password }, { hostFor, ...workDeps }));
+        break;
+      }
+      case "status":
+        out(await workStatus(config, workDeps));
+        break;
+      case "today":
+        out(ticketSummary((await workDay(config, nyDate(), new Date(), workDeps)).tickets, "today").text.trim());
+        break;
+      case "disconnect":
+        out(workDisconnect(config));
+        break;
+      default:
+        throw new Error("Try: edith work connect <address> [--host ...], status, today, disconnect");
+    }
+    await log(true);
+    return 0;
+  } catch (err) {
+    out(`Error: ${err.work || /^(Usage|Try): /.test(err.message) ? err.message : "something went wrong"}`);
+    await log(false);
     return 1;
   }
 }
@@ -121,6 +190,10 @@ async function dispatch(cmd, sub, rest, o, config, fetchFn) {
       return lookupSpec(config, [sub, ...rest].filter(Boolean).join(" "), fetchFn);
     case "todo":
       return todo(sub, rest, o, config, fetchFn);
+    case "place":
+      return place(sub, rest, o, config);
+    case "when":
+      return when(sub, rest, o, config, fetchFn);
     case "project":
       return project(sub, rest, o, config, fetchFn);
     case "notify":
@@ -134,9 +207,9 @@ async function dispatch(cmd, sub, rest, o, config, fetchFn) {
       return check(config, fetchFn);
     case undefined:
     case "help":
-      return "Commands: shop, spec, show, briefing, mail, text, texts, todo, project, notify, log, check. See the top of bin/edith.mjs.";
+      return "Commands: shop, spec, show, briefing, mail, text, texts, todo, project, place, when, notify, log, check (and, in Terminal only, work). See the top of bin/edith.mjs.";
     default:
-      throw new Error(`Unknown command "${cmd}". Try: shop, spec, show, briefing, mail, text, texts, todo, project, notify, log, check`);
+      throw new Error(`Unknown command "${cmd}". Try: shop, spec, show, briefing, mail, text, texts, todo, project, place, when, notify, log, check`);
   }
 }
 
@@ -164,6 +237,56 @@ async function todo(sub, rest, o, config, fetchFn) {
       return `Deleted #${(await removeTodo(config, id, fetchFn)).id}`;
     default:
       throw new Error(`Unknown todo command "${sub}". Try: list, add, done, undo, edit, delete`);
+  }
+}
+
+// Places print names only: what's printed here also goes to the audit log, so never a spot or a link.
+async function place(sub, rest, o, config) {
+  const name = rest.join(" ");
+  switch (sub) {
+    case "list":
+    case undefined:
+      return speakPlaces(readState(config));
+    case "add":
+      if (o.here) return savePlaceHere(config, { name, radius: o.radius });
+      return addPlace(config, { name, aliases: o.alias, radius: o.radius });
+    case "here":
+      return savePlaceHere(config, { name, radius: o.radius });
+    case "edit":
+      return editPlace(config, name, { title: o.title, aliases: o.alias, radius: o.radius });
+    case "delete":
+      return removePlace(config, name);
+    default:
+      throw new Error(`Unknown place command "${sub}". Try: list, add, here, edit, delete`);
+  }
+}
+
+async function when(sub, rest, o, config, fetchFn) {
+  switch (sub) {
+    case "list":
+    case undefined:
+      return speakRules(readState(config));
+    case "recent":
+      return speakRecent(config);
+    case "pause":
+    case "resume":
+      return setPaused(config, rest[0], sub === "pause");
+    case "delete":
+      return removeRule(config, rest[0]);
+    case "send-tickets":
+      return sendTicketsNow(config, { fetchFn });
+    case "try":
+      return tryRule(config, rest[0], { fetchFn });
+    case "arrive":
+    case "leave": {
+      const [where, kind, ...words] = rest;
+      if (!where || !kind) throw new Error(`Say: edith when ${sub} "<place>" remind "<words>" | tickets | todos | briefing`);
+      if (o.once && o.every) throw new Error("Either --once or --every, not both");
+      const once = o.once ? true : o.every ? false : undefined;
+      return addRule(config, { event: sub, place: where, action: { kind, text: words.join(" "), tag: o.tag }, once, days: o.days, between: o.between });
+    }
+    default:
+      throw new Error(`Unknown when command "${sub}". Try: list, arrive, leave, recent, pause, resume, delete, try, send-tickets`);
   }
 }
 

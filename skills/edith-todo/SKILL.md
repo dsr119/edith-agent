@@ -37,3 +37,4 @@ SAID
 - Ask before `delete`. `done` needs no confirmation.
 - Reply in one or two short lines, plain text. When listing, give at most 8 items.
 - To-dos tagged `from-text` or `from-email` were added on their own when a text or email asked Doug for something (the note says who from). "What came in from texts?" is `edith todo list --tag from-text`. They are ordinary to-dos: finish, edit or delete them like any other.
+- "Remind me when I get to / leave <place>" is edith-places, not a to-do.

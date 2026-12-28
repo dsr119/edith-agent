@@ -142,3 +142,28 @@ test("prices survive: words on stdin arrive whole, and a gap the shell left is r
     assert.match(r.text, /Nothing was done/);
   }
 });
+
+test("places and place reminders from the command line print names, never spots", async () => {
+  const config = testConfig();
+  const w = fakeWorld();
+  let r = await cli(config, w, "place", "add", "Main", "building", "--alias", "IU,the office");
+  assert.equal(r.text, "Added Main building.");
+  r = await cli(config, w, "when", "arrive", "the office", "tickets");
+  assert.match(r.text, /^Set, #1: every time you get to Main building, I'll email you what you did on tickets\. EDITH can't notice/);
+  r = await cli(config, w, "when", "leave", "IU", "remind", "Lock", "up", "--days", "weekdays");
+  assert.match(r.text, /^Set, #2: next time you leave Main building, Monday to Friday, I'll remind you: "Lock up"\./);
+  r = await cli(config, w, "when", "arrive", "IU", "remind", "x", "--once", "--every");
+  assert.equal(r.code, 1);
+  r = await cli(config, w, "when", "arrive", "IU", "email", "mike");
+  assert.match(r.text, /can only remind you/);
+  r = await cli(config, w, "place", "delete", "IU");
+  assert.equal(r.text, "Error: Main building has reminders #1 and #2. Delete those first.");
+  r = await cli(config, w, "place");
+  assert.equal(r.text, "Main building (also: IU, the office): no spot saved, no iPhone Shortcut yet");
+  r = await cli(config, w, "place", "here", "IU");
+  assert.match(r.text, /I don't know where you are right now/);
+  r = await cli(config, w, "when", "pause", "2");
+  assert.equal(r.text, "Paused #2.");
+  r = await cli(config, w, "when");
+  assert.match(r.text, /^#1: every time .*\n#2 \(paused\): next time/);
+});

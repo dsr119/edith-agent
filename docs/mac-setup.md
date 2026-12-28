@@ -249,6 +249,30 @@ Then in `~/.edith/config.json` add
 `"whisper": { "model": "/Users/dougsmith/.edith/models/ggml-small.en.bin" }`
 and restart the bridge.
 
+**Keep the model loaded (faster hearing).** whisper-cli loads the model again for
+every recording (up to 3 seconds). whisper.cpp's own server keeps it loaded and
+answers in about a quarter second. It listens on 127.0.0.1 only, and the bridge
+refuses any address that isn't this Mac, so recordings never leave it:
+
+```
+sed "s#__BIN__#$(brew --prefix)/bin/whisper-server#; s#__MODEL__#$HOME/.edith/models/ggml-small.en.bin#; s#__HOME__#$HOME#g" \
+  tools/com.edith.whisper.plist > ~/Library/LaunchAgents/com.edith.whisper.plist
+launchctl load ~/Library/LaunchAgents/com.edith.whisper.plist
+```
+
+The bridge uses it at `http://127.0.0.1:8791` (config `whisper.serverUrl`; set it to
+`""` to turn it off) and falls back to whisper-cli whenever it doesn't answer, so
+keep `whisper.model` set too.
+
+**Where the seconds go:** `node tools/timing.mjs` reads `~/.edith/bridge.log` and
+prints the median and slowest-10% time of each step of a spoken turn (holding,
+hearing, confirming, answering, the voice starting). It holds numbers only, never words.
+
+**Shop questions skip OpenClaw.** Appointments, orders, work orders and the like go
+straight from the glasses to the shop's EDITH function (one call instead of three),
+and OpenClaw is told what happened the next time it's asked something. To send
+everything through OpenClaw again, set `"bridge": { "shopFastPath": false }`.
+
 **Try it with the Mac's mic:** `cd ~/edith-agent && npm run mic-test` opens a page in
 Safari. Hold the button (or the space bar), talk, let go. Allow the microphone
 the first time. Ctrl-C in Terminal stops it.
@@ -270,6 +294,61 @@ the last top-up minus what's been spent since (Anthropic's spend numbers run
 3. Weather uses the phone's location. If the phone won't share it, add
    `"weather": { "lat": 41.41, "lon": -75.66 }` with your own spot.
 4. Restart the bridge: `launchctl kickstart -k gui/$(id -u)/com.edith.bridge`.
+
+### Places and location reminders
+
+Doug names places and tells EDITH what to do when he gets there or leaves:
+"When I get back to main building, email me what I did on tickets", "Next time I
+leave Valley, remind me to lock the back door". `edith place` and `edith when`
+(skill `edith-places`) set them up; the bridge does the rest, so nothing new is
+loaded in launchd. It looks for waiting work every 30 seconds.
+
+How the Mac hears he arrived, either way works and both can be on:
+
+1. **An iPhone Shortcut** (works with the phone locked and EDITH closed). On the
+   phone, EDITH settings, Places, copy the place's arrive link. Shortcuts,
+   Automation, +, Arrive, pick the spot, Run Immediately, Next, New Blank
+   Automation, add "Get Contents of URL", paste the link. Tap Play once: it should
+   say "OK. EDITH knows you arrived at ...". Same again with Leave. The link's
+   code can only say "arrived" or "left", nothing else; it's not the glasses code.
+2. **The glasses app, while it's open**, if "Notice when I arrive and leave" is on
+   in its settings: it sends the phone's spot about once a minute. A place needs a
+   saved spot for this ("Save where I am now as ..." on the phone).
+
+- Everything is in `~/.edith/places.json` (mode 600): places, whether he's there,
+  the newest spot only (no history), the reminders and their unfinished work. Spots
+  and link codes never go in a log or the audit log.
+- A reminder can remind him, email him his ticket summary, show his to-dos or give
+  his briefing. Nothing else: no texts or email to anyone else.
+- The ticket summary is built by plain code from his work tickets (`src/work.mjs`)
+  and sent to his own work address. Ticket titles, names and notes stay in memory
+  while it's sent: never on disk, in the audit log, in an alert or with a model.
+  Until work email is connected, it waits and says so.
+- While the Mac is off, or waiting at its login screen after a power cut, arrivals
+  from the Shortcut are lost (the iPhone doesn't retry).
+
+### Work Tickets (IU19 helpdesk, on the glasses)
+
+The glasses' Work Tickets app reads IU19 helpdesk email that is forwarded to a
+mailbox used only for that (a new Gmail with an app password). Forward or
+redirect the helpdesk's email to it from your IU19 mailbox.
+
+1. In Terminal on the Mac (it refuses to run for EDITH itself):
+   `edith work connect <that address>` and type the app password when asked.
+   Not Gmail? Add `--host <its IMAP server>`.
+2. Check: `edith work status`, and `edith work today` lists today's ticket work.
+3. If your IU19 address or name differs from the defaults, set
+   `"work": { "me": "...", "myName": "...", "summaryTo": "..." }` in config.json.
+4. Restart the bridge: `launchctl kickstart -k gui/$(id -u)/com.edith.bridge`.
+
+What stays where (promised to IU19): the mailbox is only read (nothing is
+marked, moved or deleted), and it is never one of `edith mail`'s accounts,
+whose email goes to an AI model. The Mac keeps the mailbox password in
+config.json and the ticket numbers you checked off, with times
+(`~/.edith/work.json`). Ticket text stays in memory and never goes to EDITH's
+AI, ntfy, the log or any cloud service. Passwords written in a ticket show as
+•••• (best effort). The summary email only goes to your @iu19.org address.
+No replies to tickets from the glasses for now. `edith work disconnect` signs out.
 
 ## If something's off
 

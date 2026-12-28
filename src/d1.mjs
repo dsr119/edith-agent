@@ -10,6 +10,7 @@ export async function query(config, sql, params = [], fetchFn = fetch) {
     method: "POST",
     headers: { Authorization: `Bearer ${apiToken}`, "Content-Type": "application/json" },
     body: JSON.stringify({ sql, params }),
+    signal: AbortSignal.timeout(15_000),
   });
   const out = await res.json().catch(() => ({}));
   if (!res.ok || out.success === false) {

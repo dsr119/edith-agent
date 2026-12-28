@@ -19,7 +19,10 @@ const DEFAULTS = {
   ntfy: { server: "https://ntfy.sh", topic: "" },
   // Speech to text for the glasses app's hold-to-talk, on the Mac itself:
   // brew install whisper-cpp, and a model in ~/.edith/models (docs/mac-setup.md).
-  whisper: { bin: "/opt/homebrew/bin/whisper-cli", model: "", timeoutMs: 15000 },
+  // serverUrl: the warm whisper-server (tools/com.edith.whisper.plist) keeps the model
+  // loaded, so hearing takes a quarter second instead of a reload each time. Only
+  // 127.0.0.1 / localhost is used (audio never leaves the Mac); empty = always whisper-cli.
+  whisper: { bin: "/opt/homebrew/bin/whisper-cli", model: "", timeoutMs: 15000, serverUrl: "http://127.0.0.1:8791", serverTimeoutMs: 5000 },
   // The Mac's voice for the glasses app (POST /app/speak), played on the iPhone.
   // voice: a name from `say -v '?'` (empty = the Mac's default); rate: words a minute (0 = default).
   speak: { bin: "/usr/bin/say", voice: "", rate: 0, timeoutMs: 15000 },
@@ -38,6 +41,14 @@ const DEFAULTS = {
   // last time credits were bought (dollars, YYYY-MM-DD); left = that minus
   // what's been spent since.
   anthropic: { adminKey: "", topUpAmount: 0, topUpDate: "" },
+  // Work Tickets (src/work.mjs): a mailbox only for forwarded IU19 helpdesk
+  // email, read-only over IMAP. address / host / password are set by
+  // `edith work connect <address>`, never by hand, and it must not be one of
+  // mail.accounts (those go to an AI model). me / myName: Doug at IU19, to tell
+  // his forwards and his own changes. summaryTo: where the summary email goes
+  // (an @iu19.org address only). days: how far back to read.
+  work: { address: "", host: "", password: "", me: "dsmith@iu19.org", myName: "Doug Smith", helpdesk: "helpdesk@iu19.org",
+    summaryTo: "dsmith@iu19.org", days: 30 },
   // Hub weather when the phone doesn't share where it is.
   weather: { lat: null, lon: null },
   bridge: {
@@ -49,6 +60,9 @@ const DEFAULTS = {
     deadlineMs: 22000,
     giveUpMs: 150000, // after this a stuck answer becomes an alert that says so
     maxChars: 400,
+    // Shop requests go straight to the shop's EDITH function, skipping OpenClaw's
+    // two model calls (src/shop-route.mjs decides). false sends everything to OpenClaw.
+    shopFastPath: true,
   },
 };
 

@@ -76,6 +76,7 @@ test("when OpenClaw fails, the glasses still get an answer and the failure is lo
   const w = fakeWorld({ gateway: () => new Response(JSON.stringify({ error: { message: "model overloaded" } }), { status: 503 }) });
   const r = await handleRequest({ config, body: glassesBody("hi"), headers: {}, fetchFn: w.fetchFn });
   assert.match(replyText(r), /couldn't answer: model overloaded/);
+  await r.later; // the audit log is written in the background
   const last = w.auditRows().at(-1);
   assert.equal(last.ok, 0);
   assert.equal(last.error, "model overloaded");

@@ -49,15 +49,65 @@ export function cleanHeard(out) {
   return INVENTED.test(heard) ? "" : heard;
 }
 
-export async function transcribe(config, pcm, runFn = run) {
-  const { bin, model, timeoutMs } = config.whisper;
-  if (!model) throw new Error("Speech isn't set up on the Mac yet (whisper.model)");
+// The warm whisper-server (tools/com.edith.whisper.plist) keeps the model in
+// memory; whisper-cli reloads it every time (0.8-3 s). The server is only ever
+// one on this Mac: any other address is refused, so audio never leaves it.
+const LOOPBACK = new Set(["127.0.0.1", "localhost", "[::1]", "::1"]);
+export function loopbackUrl(url) {
+  try {
+    const u = new URL(String(url || ""));
+    return u.protocol === "http:" && LOOPBACK.has(u.hostname) ? u : null;
+  } catch { return null; }
+}
+
+// After a failure other than "nothing listening", leave the server alone for a while.
+const SKIP_MS = 30_000;
+let skipServerUntil = 0;
+export const resetWhisperServer = () => { skipServerUntil = 0; };
+
+const refused = (err) => [err?.code, err?.cause?.code].includes("ECONNREFUSED");
+
+async function viaServer(url, pcm, timeoutMs, fetchFn) {
+  const form = new FormData();
+  form.append("file", new Blob([wav(pcm)], { type: "audio/wav" }), "heard.wav");
+  form.append("prompt", HINT);
+  form.append("response_format", "text");
+  form.append("language", "en");
+  form.append("temperature", "0");
+  const res = await fetchFn(new URL("/inference", url).href, { method: "POST", body: form, signal: AbortSignal.timeout(timeoutMs) });
+  if (!res.ok) throw new Error(`whisper-server said ${res.status}`);
+  return res.text();
+}
+
+/**
+ * Words from 16 kHz mono PCM. The warm server first, whisper-cli when it
+ * fails; both on this Mac. `info` (optional) gets { via: "server" | "cli", ms }.
+ */
+export async function transcribe(config, pcm, runFn = run, fetchFn = fetch, info = {}) {
+  const { bin, model, timeoutMs, serverUrl, serverTimeoutMs = 5000 } = config.whisper;
+  const server = serverUrl ? loopbackUrl(serverUrl) : null;
+  if (serverUrl && !server) console.log(`whisper.serverUrl ${JSON.stringify(serverUrl)} isn't this Mac, so it isn't used`);
+  if (!model && !server) throw new Error("Speech isn't set up on the Mac yet (whisper.model)");
   if (!hasSpeech(pcm)) return "";
+  const started = Date.now();
+  const budget = timeoutMs || 15000;
+  if (server && Date.now() >= skipServerUntil) {
+    try {
+      const out = await viaServer(server, pcm, Math.min(serverTimeoutMs, budget), fetchFn);
+      Object.assign(info, { via: "server", ms: Date.now() - started });
+      return cleanHeard(out);   // empty text from a healthy server is an answer
+    } catch (err) {
+      if (!refused(err)) skipServerUntil = Date.now() + SKIP_MS;
+      if (!model) throw new Error(`Speech failed: ${String(err.message).split("\n")[0]}`);
+    }
+  }
+  const left = Math.max(1000, budget - (Date.now() - started));
   const dir = await mkdtemp(join(tmpdir(), "edith-heard-"));
   try {
     const file = join(dir, "heard.wav");
     await writeFile(file, wav(pcm), { mode: 0o600 });
-    const { stdout } = await runFn(bin, ["-m", model, "-f", file, "-l", "en", "-nt", "-np", "-sns", "--prompt", HINT], { timeout: timeoutMs });
+    const { stdout } = await runFn(bin, ["-m", model, "-f", file, "-l", "en", "-nt", "-np", "-sns", "--prompt", HINT], { timeout: left });
+    Object.assign(info, { via: "cli", ms: Date.now() - started });
     return cleanHeard(stdout);
   } catch (err) {
     throw new Error(err.killed ? "Speech took too long" : `Speech failed: ${String(err.message).split("\n")[0]}`);

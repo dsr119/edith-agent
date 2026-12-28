@@ -7,17 +7,25 @@
 //                           todo, doing, done) with their tasks, plus the
 //                           loose tasks (open, or finished today)
 //   POST /app/projects/move { id, status } moves a card to another column
-//   POST /app/listen        { audio } 16 kHz mono 16-bit PCM, base64 -> { heard }
-//   POST /app/ask           { text, location } -> { say, done }, from OpenClaw
+//   POST /app/listen        { audio, local?, turn? } 16 kHz mono 16-bit PCM, base64 -> { heard }
+//   POST /app/ask           { text, location, turn? } -> { say, done }, from the shop or OpenClaw
+//   POST /app/timing        { turn, held, listen, confirm, ask, speakStart, total } how long a turn took (ms), to bridge.log
 //   POST /app/speak         { text } -> { audio } EDITH's words as AAC (m4a), base64, for the AirPod
 //   GET  /app/screen        the screen EDITH asked for in the last minute
 //   GET  /app/hub?lat=&lon= the hub's home screen: API credits left, weather, open to-dos
 //   /app/texts...           the Texts app: conversations, reply ideas, sending (texts-app.mjs)
 //   /app/mail               the Email app and Alerts: the last two days of sorted email (mail-app.mjs)
+//   /app/places, /app/where, /app/reminders...  places and location reminders (places-app.mjs)
+//   GET  /app/work[?fresh=1] Work Tickets: { connected, at, stale?, problem?, mine, queue } (work.mjs)
+//   POST /app/work/check    { id, undo } checks a ticket off (or back on)
+//   GET  /app/work/day?date=YYYY-MM-DD  what Doug did on tickets that New York day
+//
+// Work Tickets text never goes into the audit log: those calls audit the
+// ticket number and the outcome only, errors included (handleWork).
 //
 // The app runs in the Even app's web view, so answers carry CORS headers
 // (the bridge adds them) and writes are audited as source "todo-app".
-import { audit } from "./audit.mjs";
+import { audit, auditLater } from "./audit.mjs";
 import { query, query as d1Query } from "./d1.mjs";
 import { STATUSES, updateTodo } from "./todo.mjs";
 import { currentScreen } from "./screen.mjs";
@@ -25,7 +33,11 @@ import { transcribe } from "./listen.mjs";
 import { speak as sayAloud } from "./speak.mjs";
 import { hubInfo } from "./hub.mjs";
 import { appMail } from "./mail-app.mjs";
+import { appWork, checkOff, safeError, workDay } from "./work.mjs";
 import { appChat, appChats, appDraft, appSend, appSuggest } from "./texts-app.mjs";
+import { pingShop } from "./shop.mjs";
+import { bridgeLine, cleanTiming, validTurn } from "./timing.mjs";
+import { handlePlaces } from "./places-app.mjs";
 
 const nyDate = (now = new Date()) => now.toLocaleDateString("en-CA", { timeZone: "America/New_York" });
 
@@ -81,10 +93,41 @@ export async function appBoard(config, fetchFn = fetch, now = new Date()) {
   return { projects: cards, tasks: loose.filter((t) => !t.project && !inProject.has(t.id)) };
 }
 
+// Work Tickets, kept apart from the catch below, which audits the request body:
+// nothing from a ticket may reach the audit log, only its number and the outcome.
+async function handleWork({ config, method, path, query, body, fetchFn, work = {} }) {
+  const started = Date.now();
+  const id = Number.isInteger(Number(body?.id)) ? Number(body.id) : null;
+  const note = (name, ok, output, error) => audit(config, { source: "work-app", kind: ok ? "tool" : "error", name,
+    input: id === null ? null : { id }, output, ok, error, ms: Date.now() - started }, fetchFn).catch(() => {});
+  const name = method === "POST" && path === "/app/work/check" ? (body?.undo ? "work uncheck" : "work check") : `${method} ${path}`;
+  try {
+    if (method === "GET" && path === "/app/work") {
+      return { status: 200, json: await appWork(config, { fresh: query.get("fresh") === "1", ...work }) };
+    }
+    if (method === "GET" && path === "/app/work/day") {
+      return { status: 200, json: await workDay(config, query.get("date") || undefined, new Date(), work) };
+    }
+    if (method === "POST" && path === "/app/work/check") {
+      const out = await checkOff(config, { id: body?.id, undo: body?.undo === true });
+      await note(name, true, "ok");
+      return { status: 200, json: out };
+    }
+    return { status: 404, json: { error: "No such app endpoint" } };
+  } catch (err) {
+    await note(name, false, method === "POST" ? "failed" : null, safeError(err));
+    return { status: err.status || 502, json: { error: safeError(err) === "unexpected error" ? "Work Tickets hit a problem on the Mac" : err.message } };
+  }
+}
+
 // Returns { status, json } for an /app path, or null for anything else.
-export async function handleApp({ config, method, path, query = new URLSearchParams(), body, fetchFn = fetch, askAgent, listen = transcribe, speak = sayAloud,
-  texts = {} }) {
+// listenLocal: always the Mac's own Whisper (see /app/listen).
+export async function handleApp({ config, method, path, query = new URLSearchParams(), body, fetchFn = fetch, askAgent, listen = transcribe, listenLocal = transcribe,
+  speak = sayAloud, texts = {}, work = {}, host }) {
   if (!path.startsWith("/app/")) return null;
+  if (path === "/app/work" || path.startsWith("/app/work/")) return handleWork({ config, method, path, query, body, fetchFn, work });
+  const placed = await handlePlaces({ config, method, path, body, host, fetchFn });
+  if (placed) return placed;
   const started = Date.now();
   try {
     if (method === "GET" && path === "/app/todos") {
@@ -108,7 +151,7 @@ export async function handleApp({ config, method, path, query = new URLSearchPar
         [status, new Date().toISOString(), id], fetchFn);
       if (!rows.length) throw new Error(`No to-do project #${id}`);
       const row = rows[0];
-      await audit(config, { source: "todo-app", kind: "tool", name: "project move",
+      auditLater(config, { source: "todo-app", kind: "tool", name: "project move",
         input: { id, status }, output: `#${row.id}: ${row.title} -> ${row.status}`, ms: Date.now() - started }, fetchFn);
       return { status: 200, json: { ok: true, project: { id: Number(row.id), title: row.title, status: row.status } } };
     }
@@ -144,13 +187,22 @@ export async function handleApp({ config, method, path, query = new URLSearchPar
       if (!Number.isInteger(id) || id <= 0) return { status: 400, json: { error: "Send { id, done }" } };
       const done = body.done !== false;
       const row = await updateTodo(config, id, { done }, fetchFn);
-      await audit(config, { source: "todo-app", kind: "tool", name: done ? "todo done" : "todo undo",
+      auditLater(config, { source: "todo-app", kind: "tool", name: done ? "todo done" : "todo undo",
         input: { id }, output: `#${row.id}: ${row.title}`, ms: Date.now() - started }, fetchFn);
       return { status: 200, json: { ok: true, todo: { id: Number(row.id), title: row.title, done: Boolean(Number(row.done)) } } };
     }
     if (method === "POST" && path === "/app/listen") {
       if (typeof body?.audio !== "string" || !body.audio) return { status: 400, json: { error: "Send { audio }" } };
-      return { status: 200, json: { heard: await listen(config, Buffer.from(body.audio, "base64")) } };
+      // { local: true }: words about work tickets (spoken replies, if they come
+      // back). IU19 was promised those are only ever transcribed by the Mac's own
+      // Whisper, so they skip `listen` (which may be a faster cloud transcriber),
+      // always use listenLocal, and don't wake the shop function.
+      const local = body.local === true;
+      if (!local && config.bridge.shopFastPath !== false) pingShop(config, fetchFn);
+      const info = {};
+      const heard = await (local ? listenLocal : listen)(config, Buffer.from(body.audio, "base64"), undefined, undefined, info);
+      bridgeLine("stt", { turn: validTurn(body.turn), stt_ms: info.ms, via: info.via });
+      return { status: 200, json: { heard } };
     }
     if (method === "POST" && path === "/app/speak") {
       const text = String(body?.text || "").trim();
@@ -164,13 +216,20 @@ export async function handleApp({ config, method, path, query = new URLSearchPar
       if (["Valley", "South Side"].includes(body.location)) {
         messages.unshift({ role: "system", content: `For shop requests that don't name a house, use ${body.location}.` });
       }
-      const say = await askAgent(messages);
-      // A reply that ends in a question is waiting for an answer.
-      return { status: 200, json: { say, done: !/\?\s*$/.test(say) } };
+      const out = await askAgent(messages, { location: body.location, turn: validTurn(body.turn) });
+      const say = typeof out === "string" ? out : out.say;
+      // The shop says itself whether it's waiting; otherwise a reply that ends in a question is.
+      const done = typeof out?.done === "boolean" ? out.done : !/\?\s*$/.test(say);
+      return { status: 200, json: { say, done } };
+    }
+    if (method === "POST" && path === "/app/timing") {
+      const t = cleanTiming(body);
+      if (Object.keys(t).length) bridgeLine("timing", t);
+      return { status: 200, json: { ok: true } };
     }
     return { status: 404, json: { error: "No such app endpoint" } };
   } catch (err) {
-    await audit(config, { source: "todo-app", kind: "error", name: `${method} ${path}`, input: body?.audio ? { audio: `${body.audio.length} characters` } : body ?? null,
+    await audit(config, { source: "todo-app", kind: "error", name: `${method} ${path}`, input: body?.audio ? { audio: `${body.audio.length} characters` } : body && ("lat" in body || "lon" in body) ? { spot: "left out" } : body ?? null,
       ok: false, error: err.message, ms: Date.now() - started }, fetchFn).catch(() => {});
     return { status: err.status || (/^No to-do/.test(err.message) ? 404 : 502), json: { error: err.message } };
   }

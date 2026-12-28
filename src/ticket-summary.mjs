@@ -8,6 +8,7 @@
 // logged, and an error is turned into a code and dropped, because its message
 // could quote a ticket.
 const DAY = 86_400_000;
+const LATE_MS = DAY;          // how late a helpdesk email may come in and still be reported
 const NY = "America/New_York";
 
 const loadWork = () => import("./work.mjs");
@@ -22,14 +23,30 @@ export function nyMidnight(now) {
   return new Date(`${day}T00:00:00-05:00`);
 }
 
-function sinceLabel(from, now, first) {
+function sinceLabel(from, now) {
+  if (from.getTime() === nyMidnight(now).getTime()) return "today";
   const today = from.toLocaleDateString("en-CA", { timeZone: NY }) === now.toLocaleDateString("en-CA", { timeZone: NY });
-  if (first && today) return "today";
   const time = from.toLocaleTimeString("en-US", { timeZone: NY, hour: "numeric", minute: "2-digit" });
   return today ? `since ${time} today` : `since ${from.toLocaleDateString("en-US", { timeZone: NY, weekday: "short" })} ${time}`;
 }
 
 const didSomething = (t) => Boolean(t?.did?.length || t?.notes?.length);
+
+// What was reported, as ticket number and kind of thing: "2085:closed". No ticket text.
+const keysOf = (t) => [...(t.did || []), ...(t.notes?.length ? ["note"] : [])].map((d) => `${t.id}:${d}`);
+
+/** Adds what only showed up after the last summary, leaving out what that one had. */
+function withLate(fresh, late, reported) {
+  const all = new Map(fresh.map((t) => [t.id, t]));
+  for (const t of late) {
+    const isNew = (d) => !reported.includes(`${t.id}:${d}`);
+    const did = (t.did || []).filter(isNew), notes = isNew("note") ? t.notes || [] : [];
+    if (!did.length && !notes.length) continue;
+    const have = all.get(t.id);
+    all.set(t.id, { ...t, ...have, did: [...new Set([...did, ...(have?.did || [])])], notes: [...notes, ...(have?.notes || [])] });
+  }
+  return [...all.values()].sort((a, b) => a.id - b.id);
+}
 
 function within(promise, limit) {
   let timer;
@@ -38,24 +55,31 @@ function within(promise, limit) {
 }
 
 /**
- * since: when the last summary's work began to be read, or null: then it's the
- * day he first arrived (arrived), which a retry past midnight must not move. beforeSend
- * runs just before the email goes out, so a crash in the middle is noticed.
- * Never throws. Resolves to { result: "sent", count, began } or { result } with
+ * since: where the last summary stopped, or null for today. A ticket's email can
+ * come in after that summary, so the day before `since` is looked at again
+ * (never before `first`, where the summaries began), leaving out what's in
+ * `reported`. beforeSend runs just before the email goes out, so a crash in the middle is noticed.
+ * Never throws. Resolves to { result: "sent", count, keys, began } or { result } with
  * nothing | not_connected | load_failed | rejected (surely not sent) | unknown.
  */
-export async function sendTicketSummary(config, { since = null, arrived = null, now = new Date(), beforeSend = async () => {}, work = loadWork, timeoutMs = 60_000 } = {}) {
+export async function sendTicketSummary(config, { since = null, first = null, reported = [], now = new Date(), beforeSend = async () => {}, work = loadWork, timeoutMs = 60_000 } = {}) {
   let mod;
   try { mod = await work(); } catch { return { result: "not_connected" }; }
 
-  let mail, count;
+  let mail, count, keys;
   try {
-    const from = since ? new Date(Math.max(Date.parse(since), now.getTime() - 14 * DAY)) : nyMidnight(new Date(arrived || now));
-    const { tickets } = await within(mod.workSince(config, from, now), timeoutMs);
-    const mine = tickets.filter(didSomething);
+    const from = since ? new Date(Math.max(Date.parse(since), now.getTime() - 14 * DAY)) : nyMidnight(now);
+    const lateFrom = new Date(Math.max(from.getTime() - LATE_MS, first ? Date.parse(first) : from.getTime()));
+    const read = async () => {
+      const { tickets } = await mod.workSince(config, from, now);
+      const late = lateFrom < from ? (await mod.workSince(config, lateFrom, now, { until: from })).tickets : [];
+      return withLate(tickets.filter(didSomething), late, reported);
+    };
+    const mine = await within(read(), timeoutMs);
     if (!mine.length) return { result: "nothing" };
     count = mine.length;
-    mail = await mod.ticketSummary(mine, sinceLabel(from, now, !since));
+    keys = mine.flatMap(keysOf);
+    mail = await mod.ticketSummary(mine, sinceLabel(from, now));
     await beforeSend();
   } catch (err) { return { result: err?.work && err.status === 401 ? "not_connected" : "load_failed" }; }   // work.mjs: 401 is no mailbox, or its password refused
 
@@ -63,5 +87,5 @@ export async function sendTicketSummary(config, { since = null, arrived = null, 
   // sent". After any other failure the email may have gone out.
   try { await within(mod.sendSelf(config, { subject: mail.subject, text: mail.text }), timeoutMs); }
   catch (err) { return { result: err?.work && err.status === 400 ? "rejected" : "unknown" }; }
-  return { result: "sent", count, began: now.toISOString() };
+  return { result: "sent", count, keys, began: now.toISOString() };
 }

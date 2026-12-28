@@ -12,7 +12,7 @@ import { audit } from "./audit.mjs";
 import { buildBriefing } from "./briefing.mjs";
 import { notify } from "./notify.mjs";
 import { applyFix, applyPing, findPlace, hasSpot, HOUR, MIN, readState, withState } from "./places.mjs";
-import { sendTicketSummary } from "./ticket-summary.mjs";
+import { nyMidnight, sendTicketSummary } from "./ticket-summary.mjs";
 import { listTodos } from "./todo.mjs";
 
 const NY = "America/New_York";
@@ -123,6 +123,7 @@ export async function addRule(config, { event, place, action = {}, once, days, b
       paused: false, last: null, doneAt: null, at: iso(now),
     };
     state.rules.push(rule);
+    if (action.kind === "tickets") startTickets(state, now);
     const say = [`Set, #${rule.id}: ${describe(rule, p.name)}`];
     if (event === "arrive" && state.here[p.id]?.in) say.push("You're there now, so it starts with your next arrival.");
     if (!p.shortcut[event]) {
@@ -177,10 +178,18 @@ function fits(rule, at) {
   return !rule.days || rule.days.includes(day);
 }
 
-// `at` is the newest trip it's for, `from` the first.
+/** The first summary covers the day Doug asked for one. After that, only a sent email moves the start on. */
+function startTickets(state, now) {
+  if (state.tickets?.since) return;
+  const midnight = iso(nyMidnight(new Date(now)).getTime());
+  state.tickets = { since: midnight, first: midnight, reported: {} };
+}
+
+// A job's `at` is the newest trip it's for.
 function newJob(state, rule, now) {
+  if (rule.action.kind === "tickets") startTickets(state, now);
   const job = {
-    id: state.next.job++, rules: [rule.id], event: rule.event, place: rule.placeId ? placeName(state, rule.placeId) : "", action: rule.action, at: iso(now), from: iso(now),
+    id: state.next.job++, rules: [rule.id], event: rule.event, place: rule.placeId ? placeName(state, rule.placeId) : "", action: rule.action, at: iso(now),
     status: "pending", tries: 0, token: null, warnedAt: null, nextTry: iso(now), lease: null, sending: null,
     say: null, pushed: false, pushTries: 0, pushAt: null, seen: false,
   };
@@ -239,11 +248,12 @@ const TICKETS = {
 };
 const count = (n) => `${n} ticket${n === 1 ? "" : "s"}`;
 
-// { end: "done" | "failed" | null (try again), say, silent, note, error, wait, since }
+// { end: "done" | "failed" | null (try again), say, silent, note, error, wait, since, keys }
 async function doTickets(config, job, now, { sendSummary }) {
+  const { since, first, reported } = readState(config).tickets;
   // It stopped while an email was going out, so nobody knows whether it went.
   const r = job.sending ? { result: "unknown" } : await sendSummary(config, {
-    since: readState(config).tickets.since, arrived: job.from, now: new Date(now),
+    since, first, reported: Object.keys(reported || {}), now: new Date(now),
     // Refuses when the job was deleted, or another run has taken it over: one email, whatever happens.
     beforeSend: () => withState(config, (state) => {
       const j = state.jobs.find((x) => x.id === job.id);
@@ -252,7 +262,7 @@ async function doTickets(config, job, now, { sendSummary }) {
     }),
   });
   switch (r.result) {
-    case "sent": return { end: "done", say: `I emailed you your ticket summary: ${count(r.count)}.`, note: `Emailed ${count(r.count)}`, since: r.began };
+    case "sent": return { end: "done", say: `I emailed you your ticket summary: ${count(r.count)}.`, note: `Emailed ${count(r.count)}`, since: r.began, keys: r.keys };
     case "nothing": return { end: "done", silent: true, say: TICKETS.nothing, note: "Nothing new" };
     // The reply was probably lost after the email went, so sending again would double it. The
     // marker hasn't moved: if it didn't go, the next summary has the same work in it.
@@ -288,7 +298,10 @@ function settle(state, { id, token }, r, now) {
   job.lease = null;
   job.sending = null;
   job.tries++;
-  if (r.since) state.tickets.since = r.since;
+  if (r.since) {
+    const kept = Object.entries(state.tickets.reported || {}).filter(([, at]) => now - ms(at) < 2 * DAY);
+    state.tickets = { ...state.tickets, since: r.since, reported: Object.fromEntries([...kept, ...(r.keys || []).map((k) => [k, r.since])]) };
+  }
   if (r.end) {
     job.status = r.end;
     if (r.silent) job.seen = job.pushed = true;

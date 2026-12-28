@@ -13,10 +13,14 @@ const SECRET = "ZZ-STUDENT-NAME-ZZ";
 
 /** A stand-in for src/work.mjs. Every field and every error carries SECRET. */
 function fakeWork({ tickets = [{ id: 2085, title: SECRET, requester: SECRET, state: "Closed", did: ["closed"], notes: [SECRET] }],
-  load = null, send = null } = {}) {
+  load = null, send = null, late = [] } = {}) {
   const calls = { since: [], sent: [] };
   const mod = {
-    workSince: async (_c, since) => { calls.since.push(since.toISOString()); if (load) return load(); return { since, tickets }; },
+    workSince: async (_c, since, _now, { until } = {}) => {
+      if (until) return { since, tickets: late };        // the second look, for emails that came late
+      calls.since.push(since.toISOString());
+      return load ? load() : { since, tickets };
+    },
     ticketSummary: (list, label) => ({ subject: `What I did on tickets ${SECRET}`, text: `${label}\n${list.map((t) => t.title).join("\n")}` }),
     sendSelf: async (_c, mail) => { calls.sent.push(mail); if (send) return send(); },
   };
@@ -72,7 +76,7 @@ test("nothing done: no email, no alert, marker stays", async () => {
   await go(config, w, fake, T0);
   assert.equal(fake.calls.sent.length, 0);
   assert.equal(w.callsTo("https://ntfy.test").length, 0);
-  assert.equal(readState(config).tickets.since, null);
+  assert.equal(readState(config).tickets.since, "2026-12-28T05:00:00.000Z");
   assert.equal(recentItems(readState(config), T0).length, 0);
 });
 
@@ -119,7 +123,7 @@ test("an unknown outcome stops and says so; the same time is covered next time",
   assert.equal(fake.calls.sent.length, 1, "never sent twice");
   const s = readState(config);
   assert.equal(s.jobs[0].status, "failed");
-  assert.equal(s.tickets.since, null);
+  assert.equal(s.tickets.since, "2026-12-28T05:00:00.000Z");
   assert.match(s.jobs[0].say.text, /^I couldn't confirm your ticket summary was sent/);
   assert.doesNotMatch(everythingSaid(config, w), new RegExp(SECRET));
 });
@@ -221,4 +225,37 @@ test("send it now needs no reminder; a used-up one doesn't matter", async () => 
 
 test("with the real work.mjs and no mailbox: waits and says so", async () => {
   assert.deepEqual(await sendTicketSummary(testConfig(), { now: new Date(T0) }), { result: "not_connected" });
+});
+
+test("arriving every morning before the work: yesterday's tickets are in today's email", async () => {
+  const config = await setup();
+  const w = fakeWorld({ ntfy: () => ({}) });
+  const none = fakeWork({ tickets: [] }), some = fakeWork();
+  const eight = Date.parse("2026-12-29T13:00:00Z");      // Tuesday 8 AM
+  await arrive(config, eight);
+  await go(config, w, none, eight);
+  await reportPing(config, 1, "leave", eight + 9 * HOUR);
+  await arrive(config, eight + 24 * HOUR);
+  await go(config, w, some, eight + 24 * HOUR);
+  assert.equal(some.calls.since[0], "2026-12-28T05:00:00.000Z", "from the day he asked, until an email goes out");
+  assert.equal(some.calls.sent.length, 1);
+});
+
+test("a ticket whose email came late is in the next summary, once", async () => {
+  const config = await setup();
+  const w = fakeWorld({ ntfy: () => ({}) });
+  const t = (id) => ({ id, title: `${SECRET} ${id}`, requester: "", state: "Closed", did: ["closed"], notes: [] });
+  const trip = async (hours, fake) => {
+    if (hours) await reportPing(config, 1, "leave", T0 + (hours - 1) * HOUR);
+    await arrive(config, T0 + hours * HOUR);
+    await go(config, w, fake, T0 + hours * HOUR);
+    return fake.calls.sent;
+  };
+  assert.equal((await trip(0, fakeWork({ tickets: [t(1)] }))).length, 1);
+  const second = await trip(2, fakeWork({ tickets: [], late: [t(1), t(2)] }));
+  assert.equal(second.length, 1);
+  assert.match(second[0].text, / 2$/);
+  assert.doesNotMatch(second[0].text, / 1$/m);
+  assert.equal((await trip(4, fakeWork({ tickets: [], late: [t(1), t(2)] }))).length, 0);
+  assert.doesNotMatch(everythingSaid(config, w), new RegExp(SECRET));
 });

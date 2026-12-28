@@ -166,3 +166,22 @@ test("one bad look doesn't use up a leave", () => {
   assert.deepEqual(at(s, north(400), T0 + 70 * MIN), [], "an hour later is a new first look");
   assert.deepEqual(at(s, north(400), T0 + 71 * MIN), ["leave"]);
 });
+
+test("an arrive Shortcut alone: the app reports leaving as soon as he's plainly gone", () => {
+  const s = world();
+  applyPing(s, 1, "arrive", T0);
+  assert.deepEqual(at(s, north(400), T0 + 3 * HOUR), [], "parked near, however long");
+  assert.deepEqual(at(s, north(10_000), T0 + 3 * HOUR + MIN), ["leave"]);
+  const both = world();
+  both.places[0].shortcut.leave = new Date(T0).toISOString();
+  applyPing(both, 1, "arrive", T0);
+  assert.deepEqual(at(both, north(10_000), T0 + HOUR), [], "that's the leave Shortcut's job");
+});
+
+test("there all day with the app shut isn't a new arrival; sparse looks far away still count", () => {
+  const s = world();
+  at(s, HOME, T0);
+  assert.deepEqual(at(s, HOME, T0 + 7 * HOUR), []);
+  assert.deepEqual(at(s, north(5000), T0 + 7 * HOUR + 6 * MIN, { accuracy: 65 }), []);
+  assert.deepEqual(at(s, north(5000), T0 + 7 * HOUR + 12 * MIN, { accuracy: 65 }), ["leave"]);
+});

@@ -27,15 +27,16 @@ const DRIFT_MS = 5 * MIN;        // out and back faster than this is GPS drift
 const SECOND_LOOK_BEFORE_MS = 5 * MIN;   // a second look later than this starts over
 const STALE_LEAVE_MS = 4 * HOUR;
 const BACK_AGAIN_MS = 6 * HOUR;  // not seen for this long, then there: he came back
-const TRUST_SHORTCUT_MS = 2 * HOUR;
+const TRUST_SHORTCUT_MS = 30 * MIN;
 
 const file = (config) => join(config.home, "places.json");
 const iso = (ms) => new Date(ms).toISOString();
 const ms = (s) => (s ? Date.parse(s) : 0);
+const nyDay = (t) => new Date(t).toLocaleDateString("en-CA", { timeZone: "America/New_York" });
 
 const fresh = () => ({
   v: 1, next: { place: 1, rule: 1, job: 1 }, code: "", last: null,
-  places: [], here: {}, rules: [], jobs: [], tickets: { since: null },
+  places: [], here: {}, rules: [], jobs: [], tickets: { since: null, first: null, reported: {} },
 });
 
 /** The saved state. A file that can't be read throws: it's never replaced by an empty one. */
@@ -244,25 +245,30 @@ export function applyFix(state, raw, now = Date.now()) {
     const d = metres(fix, p);
     const isIn = d <= p.radius && accuracy <= Math.max(p.radius, 150);
     const isOut = d - accuracy > p.radius + EDGE_M;
-    if (!isIn && !isOut) continue;                       // can't tell: change nothing
     const h = state.here[p.id];
+    if (!isIn && !isOut) {                               // can't tell: change nothing
+      if (h?.in && d <= p.radius) h.seen = iso(at);
+      continue;
+    }
     if (!h) {                                            // the first look only notes where he is
       state.here[p.id] = { in: isIn, since: iso(at), seen: iso(at), by: "app", outSince: null };
       continue;
     }
     // The iPhone's circle and this one differ, so right after it says "arrived"
-    // the app may still see him outside (or the reverse). Its word stands until
-    // the app has seen the same thing once.
+    // the app may still see him outside (or the reverse). Until the app has seen
+    // the same thing once, it leaves what a Shortcut reports to the Shortcut, and
+    // speaks up about the rest only when it's plain.
     if (h.by === "shortcut" && !h.agreed) {
       if (h.in === isIn) h.agreed = true;
-      else if (at - ms(h.since) < TRUST_SHORTCUT_MS) continue;
+      else if (p.shortcut[isIn ? "arrive" : "leave"]) continue;
+      else if (isIn ? at - ms(h.since) < TRUST_SHORTCUT_MS : d - accuracy <= FAR_M) continue;
     }
     if (isIn) {
       h.outSince = null;
       if (h.in) {
         // The app can't see him leave while it's closed. Without an iPhone
-        // Shortcut for this, "there again after hours" is the only sign.
-        const back = !p.shortcut.arrive && !fix.moving && at - ms(h.seen) >= BACK_AGAIN_MS;
+        // Shortcut for this, "there again hours later on another day" is the only sign.
+        const back = !p.shortcut.arrive && !fix.moving && at - ms(h.seen) >= BACK_AGAIN_MS && nyDay(at) !== nyDay(ms(h.seen));
         h.seen = iso(at);
         if (back) { h.since = iso(at); events.push({ placeId: p.id, event: "arrive", at }); }
         continue;
@@ -273,8 +279,9 @@ export function applyFix(state, raw, now = Date.now()) {
       if (away >= DRIFT_MS) events.push({ placeId: p.id, event: "arrive", at });
     } else {
       if (!h.in) { h.seen = iso(at); continue; }
-      const far = d - accuracy > FAR_M && accuracy <= 50;
-      if (!h.outSince || at - ms(h.outSince) > SECOND_LOOK_BEFORE_MS) { h.outSince = iso(at); if (!far) continue; }
+      const away = d - accuracy > FAR_M;
+      const far = away && accuracy <= 50;
+      if (!h.outSince || (!away && at - ms(h.outSince) > SECOND_LOOK_BEFORE_MS)) { h.outSince = iso(at); if (!far) continue; }
       else if (!far && at - ms(h.outSince) < SECOND_LOOK_MS) continue;
       const lastSeen = ms(h.seen);
       Object.assign(h, { in: false, since: h.outSince, seen: iso(at), by: "app", outSince: null });
